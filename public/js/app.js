@@ -16,6 +16,7 @@ const state = {
   linkFilter: 'all',
   linkFolder: 'all', // 'all', '' (not in a folder) or a folder id
   linkTag: '', // show only links with this tag
+  currentFolder: localStorage.getItem('mimnotes.folder') || '', // where New puts notes
   notesView: localStorage.getItem('mimnotes.notesView') === 'recent' ? 'recent' : 'tree',
   editor: null, // { id, type, day, draft, dirty, mode }
   fullWindow: localStorage.getItem('mimnotes.fullWindow') === '1',
@@ -36,6 +37,12 @@ function el(tag, props = {}, ...children) {
     else node.setAttribute(k, v === true ? '' : v);
   }
   for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) node.append(c);
+  return node;
+}
+
+// Like node.replaceChildren(), but leaves out null / undefined / false instead of showing "null".
+function fill(node, ...kids) {
+  node.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
   return node;
 }
 
@@ -204,12 +211,43 @@ $('#moveFilter').addEventListener('keydown', (e) => {
   (opts[1] || opts[0])?.click(); // first match (the top level is always listed first)
 });
 
+// ---------- current folder: where new notes go ----------
+
+function setCurrentFolder(id) {
+  state.currentFolder = id || '';
+  localStorage.setItem('mimnotes.folder', state.currentFolder);
+}
+
+const currentFolder = () => (sync.get(state.currentFolder)?.type === 'folder' ? state.currentFolder : '');
+
+// Nearest folder above an item (a sub-note's folder is its parent note's folder).
+const folderOf = (item) => [...ancestors(item)].reverse().find((a) => a.type === 'folder')?.id || '';
+
+// With no folder selected, new notes go to "Inbox" (made the first time it is needed).
+async function defaultFolder() {
+  const inbox = sync.list('folder').find((f) => !parentId(f) && noteTitle(f).toLowerCase() === 'inbox');
+  if (inbox) return inbox.id;
+  return (await sync.save({ type: 'folder', title: 'Inbox', parent: '' })).id;
+}
+
+// "New": a note in the current folder, with that folder opened and selected.
+async function newNoteHere(title = '') {
+  const id = currentFolder() || (await defaultFolder());
+  setCurrentFolder(id);
+  const f = sync.get(id);
+  for (const a of [...ancestors(f), f]) setOpen(a.id, true);
+  state.notesView = 'tree';
+  localStorage.setItem('mimnotes.notesView', 'tree');
+  newNote(typeof title === 'string' ? title : '', id);
+}
+
 async function newFolder(parent = '') {
   const name = await askName(parent ? `New folder in "${noteTitle(sync.get(parent))}"` : 'New folder', '', 'Create');
   if (!name) return null;
   const f = await sync.save({ type: 'folder', title: name, parent });
   if (parent) setOpen(parent, true);
   setOpen(f.id, true);
+  setCurrentFolder(f.id);
   toast('Folder created');
   return f;
 }
@@ -264,7 +302,7 @@ function pickDestination(item) {
       }
     }
     if (out.length === 1 && !q && !isFolder) out.push(el('p', { class: 'muted small', text: 'No folders yet. Create one from the Notes list.' }));
-    list.replaceChildren(...out);
+    fill(list, ...out);
   };
   filter.value = '';
   filter.placeholder = item.type === 'note' ? 'Find a folder, or a note to put it under' : 'Find a folder';
@@ -314,6 +352,7 @@ async function deleteFolder(id) {
   await sync.remove(id);
   setOpen(id, false);
   if (state.linkFolder === id) state.linkFolder = 'all';
+  if (state.currentFolder === id) setCurrentFolder(up);
   if (vault.folder === id) vault.folder = 'all';
   toast('Folder deleted');
   render();
@@ -324,7 +363,7 @@ function actionSheet(title, subtitle, actions) {
   const d = $('#actionSheet');
   $('#actionTitle').textContent = title;
   $('#actionSub').textContent = subtitle;
-  $('#actionList').replaceChildren(...actions.map((a) =>
+  fill($('#actionList'), ...actions.map((a) =>
     el('button', { class: `btn wide${a.danger ? ' danger-text' : ''}`, value: a.value }, icon(a.icon), a.label)));
   d.returnValue = '';
   d.showModal();
@@ -444,7 +483,7 @@ function render() {
     renderJournalList();
     renderDetail();
   } else {
-    $('#listPane').replaceChildren();
+    fill($('#listPane'));
     if (tab === 'links') renderLinks();
     else renderSecrets();
   }
@@ -498,9 +537,20 @@ function treeRows(tree, pid, depth, out) {
   for (const f of k.folders) {
     const open = openSet.has(f.id);
     const sub = tree.get(f.id);
-    out.push(withStyle(el('div', { class: 'tree-row folder' },
-      el('button', { class: 'tree-main', type: 'button', 'aria-expanded': String(open), 'aria-label': `Folder ${noteTitle(f)}`, title: `${noteTitle(f)} · double-click to rename`, onclick: toggle(f.id, open), ondblclick: (e) => { e.preventDefault(); renameFolder(f.id); } },
-        el('span', { class: 'tree-chev' }, icon(open ? 'chev-down' : 'chev-right')),
+    const selected = state.currentFolder === f.id;
+    out.push(withStyle(el('div', { class: `tree-row folder${selected ? ' selected' : ''}` },
+      el('button', { class: 'tree-chev', type: 'button', 'aria-expanded': String(open), 'aria-label': `${open ? 'Close' : 'Open'} folder ${noteTitle(f)}`, onclick: toggle(f.id, open) }, icon(open ? 'chev-down' : 'chev-right')),
+      el('button', {
+        class: 'tree-main', type: 'button', 'aria-pressed': String(selected), 'aria-label': `Folder ${noteTitle(f)}`,
+        title: selected ? `New notes go here · double-click to rename` : `Select: new notes go into ${noteTitle(f)} · double-click to rename`,
+        onclick: (e) => {
+          e.preventDefault();
+          if (selected) setOpen(f.id, !open);
+          else { setCurrentFolder(f.id); setOpen(f.id, true); }
+          renderNotesList();
+        },
+        ondblclick: (e) => { e.preventDefault(); renameFolder(f.id); },
+      },
         icon(open ? 'folder-open' : 'folder'),
         el('span', { class: 'tree-name', text: noteTitle(f) }),
         el('span', { class: 'tree-count', text: String(tree.count(f.id) || '') }),
@@ -542,7 +592,11 @@ function renderNotesList() {
   const q = state.query.notes.trim().toLowerCase();
   // Show where the open note lives.
   const current = state.route.id && sync.get(state.route.id);
-  if (current?.type === 'note') for (const a of ancestors(current)) openSet.add(a.id);
+  if (current?.type === 'note') {
+    for (const a of ancestors(current)) openSet.add(a.id);
+    if (folderOf(current) && state.lastSeenNote !== current.id) setCurrentFolder(folderOf(current));
+    state.lastSeenNote = current.id;
+  }
 
   let content;
   if (q) {
@@ -586,11 +640,12 @@ function renderNotesList() {
       },
     })),
   );
-  $('#listPane').replaceChildren(
+  fill($('#listPane'), 
     listHeader('Notes', el('div', { class: 'head-actions' },
       el('button', { class: 'icon-btn', type: 'button', title: 'New folder', 'aria-label': 'New folder', onclick: async () => { if (await newFolder('')) renderNotesList(); } }, icon('folder-plus')),
-      el('button', { class: 'btn primary small', type: 'button', onclick: () => newNote() }, icon('plus'), 'New'),
+      el('button', { class: 'btn primary small', type: 'button', title: `New note in ${currentFolder() ? noteTitle(sync.get(currentFolder())) : 'Inbox'}`, onclick: () => newNoteHere() }, icon('plus'), 'New'),
     )),
+    el('p', { class: 'new-here muted small' }, 'New notes go to ', icon('folder'), el('strong', { text: currentFolder() ? noteTitle(sync.get(currentFolder())) : 'Inbox' })),
     searchBox('notes', 'Search notes and folders'),
     q ? null : views,
     content,
@@ -679,7 +734,7 @@ async function openReminder(id = null, day = today()) {
   $('#remTitle').value = r?.title || '';
   $('#remDay').value = r?.day || day;
   $('#remTime').value = r?.meta?.time || nextHour();
-  $('#remRepeat').replaceChildren(...Object.entries(REPEATS).map(([v, label]) => el('option', { value: v, text: label, selected: (r?.meta?.repeat || 'none') === v })));
+  fill($('#remRepeat'), ...Object.entries(REPEATS).map(([v, label]) => el('option', { value: v, text: label, selected: (r?.meta?.repeat || 'none') === v })));
   $('#remNote').value = r?.body || '';
   const email = remState.email || (await loadEmailStatus());
   $('#remEmail').checked = r ? !!r.meta?.email : !!email?.ready;
@@ -851,7 +906,7 @@ function renderJournalList() {
     'aria-label': 'Open journal for a date',
     onchange: (e) => e.target.value && openDay(e.target.value),
   });
-  $('#listPane').replaceChildren(
+  fill($('#listPane'), 
     listHeader('Journal', el('div', { class: 'head-actions' },
       el('button', { class: 'icon-btn', type: 'button', title: 'New reminder', 'aria-label': 'New reminder', onclick: () => openReminder(null, today()) }, icon('bell')),
       el('button', { class: 'btn primary small', type: 'button', onclick: () => openDay(today()) }, icon('plus'), 'Today'))),
@@ -887,7 +942,7 @@ function renderDetail() {
   const detail = $('#detail');
   if (!id) {
     state.editor = null;
-    detail.replaceChildren(
+    fill(detail, 
       el('div', { class: 'placeholder' },
         icon(tab === 'journal' ? 'journal' : 'note'),
         el('p', { text: tab === 'journal' ? 'Pick a day, or start today\'s entry.' : 'Pick a note, or write a new one.' })),
@@ -898,7 +953,7 @@ function renderDetail() {
   let item = sync.get(id);
   const fresh = !item && state.pendingNew?.id === id ? state.pendingNew : null;
   if (!item && !fresh) {
-    detail.replaceChildren(el('div', { class: 'placeholder' }, el('p', { text: 'This item was deleted or does not exist.' })));
+    fill(detail, el('div', { class: 'placeholder' }, el('p', { text: 'This item was deleted or does not exist.' })));
     return;
   }
   item = item || fresh;
@@ -942,7 +997,7 @@ function renderDetail() {
   const tool = (name, label, fn) => el('button', { class: 'icon-btn', type: 'button', title: label, 'aria-label': label, onclick: fn }, icon(name));
   const modeBtn = el('button', { class: 'btn small mode-btn', type: 'button', id: 'modeBtn', onclick: toggleMode });
 
-  detail.replaceChildren(
+  fill(detail, 
     el('div', { class: 'editor', 'data-mode': startMode },
       el('div', { class: 'editor-bar' },
         el('a', { class: 'icon-btn back', href: `#/${isJournal ? 'journal' : 'notes'}`, 'aria-label': 'Back to list' }, icon('back')),
@@ -983,7 +1038,7 @@ function applyFullWindow() {
   const btn = $('#fullBtn');
   if (btn) {
     const label = on ? 'Exit full window (Esc)' : 'Full window';
-    btn.replaceChildren(icon(on ? 'collapse' : 'expand'));
+    fill(btn, icon(on ? 'collapse' : 'expand'));
     btn.title = label;
     btn.setAttribute('aria-label', label);
     btn.setAttribute('aria-pressed', String(on));
@@ -1015,7 +1070,7 @@ function setMode(mode) {
   const wrap = $('.editor');
   wrap.dataset.mode = mode;
   const btn = $('#modeBtn');
-  btn.replaceChildren(icon(mode === 'read' ? 'edit' : 'eye'), mode === 'read' ? 'Edit' : 'Done');
+  fill(btn, icon(mode === 'read' ? 'edit' : 'eye'), mode === 'read' ? 'Edit' : 'Done');
   if (mode === 'read') {
     const text = $('#bodyInput').value;
     renderMarkdown(text || '*Nothing written yet.*', $('#preview'));
@@ -1073,7 +1128,7 @@ function renderEditorExtras() {
   if (!ed || ed.type !== 'note' || !crumbs) return;
   const item = sync.get(ed.id) || (state.pendingNew?.id === ed.id ? state.pendingNew : { id: ed.id, type: 'note', parent: ed.parent });
   const path = ancestors(item);
-  crumbs.replaceChildren(
+  fill(crumbs, 
     icon(path.length ? 'folder' : 'home'),
     ...(path.length
       ? path.flatMap((a, i) => [
@@ -1087,7 +1142,7 @@ function renderEditorExtras() {
   );
   const box = $('#subnotes');
   const kids = sync.get(ed.id) ? sync.list('note').filter((n) => parentId(n) === ed.id).sort(byTitle) : [];
-  box.replaceChildren(
+  fill(box, 
     ...(kids.length
       ? [el('h2', { class: 'group', text: `Sub-notes · ${kids.length}` }),
          ...kids.map((n) => el('a', { class: 'subnote', href: `#/notes/${encodeURIComponent(n.id)}` }, icon('note'), el('span', { text: noteTitle(n) }), el('span', { class: 'muted small', text: snippet(n.body, 80) })))]
@@ -1159,7 +1214,7 @@ function onPreviewClick(e) {
   const note = sync.list('note').find((n) => noteTitle(n).toLowerCase() === target);
   if (note) return go('notes', note.id);
   if (/^\d{4}-\d{2}-\d{2}$/.test(target)) return openDay(target);
-  newNote(a.dataset.wikilink.trim());
+  newNoteHere(a.dataset.wikilink.trim());
 }
 
 async function deleteItem(id) {
@@ -1254,7 +1309,7 @@ function tagEditor(initial, context) {
   };
   const draw = () => {
     const hadFocus = document.activeElement === input;
-    chosen.replaceChildren(...tags.map((t) => el('button', {
+    fill(chosen, ...tags.map((t) => el('button', {
       type: 'button', class: 'tag on', title: 'Remove tag', 'aria-label': `Remove tag ${t}`,
       onclick: () => { tags.splice(tags.indexOf(t), 1); draw(); },
     }, `#${t}`, el('span', { class: 'tag-x', 'aria-hidden': 'true', text: '×' }))), input);
@@ -1264,7 +1319,7 @@ function tagEditor(initial, context) {
     const list = typed
       ? known.filter((t) => t.startsWith(typed) && !tags.includes(t)).slice(0, 8)
       : suggestTags(context(), known).filter((t) => !tags.includes(t));
-    sugg.replaceChildren(...(list.length
+    fill(sugg, ...(list.length
       ? [el('span', { class: 'muted small', text: typed ? 'Used before:' : 'Suggested:' }),
          ...list.map((t) => el('button', { type: 'button', class: 'tag', onclick: () => { add(t); input.value = ''; draw(); } }, `+ ${t}`))]
       : []));
@@ -1379,7 +1434,7 @@ function renderLinks() {
       }),
     ),
   );
-  $('#detail').replaceChildren(
+  fill($('#detail'), 
     el('div', { class: 'links-page' },
       listHeader('Links'),
       form,
@@ -1409,18 +1464,18 @@ function schedulePreview(delay = 500) {
     linkPrev.url = url;
     linkPrev.data = null;
     box.hidden = false;
-    box.replaceChildren(el('span', { class: 'muted small', text: 'Getting preview…' }));
+    fill(box, el('span', { class: 'muted small', text: 'Getting preview…' }));
     const data = await fetchPreview(url);
     if (token !== linkPrev.token || !$('#linkPreview')) return;
     linkPrev.data = data;
     if (!data) {
-      box.replaceChildren(el('span', { class: 'muted small', text: 'No preview for this link. You can still add it.' }));
+      fill(box, el('span', { class: 'muted small', text: 'No preview for this link. You can still add it.' }));
       return;
     }
     $('#linkTitle').placeholder = data.title || 'Title (optional)';
     linkPrev.tagEd?.refresh();
     const yt = youtubeId(url);
-    box.replaceChildren(yt
+    fill(box, yt
       ? richCard(url, data.title, { ...metaOf(data), image: `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg` }, '', false)
       : richCard(url, data.title, metaOf(data), '', false));
   }, delay);
@@ -1443,10 +1498,10 @@ function renderLinkItems() {
     .sort((a, b) => b.createdAt - a.createdAt);
 
   if (!links.length) {
-    box.replaceChildren(el('p', { class: 'empty', text: q || state.linkFilter !== 'all' || state.linkTag || state.linkFolder !== 'all' ? 'No links match.' : 'No links yet. Paste one above.' }));
+    fill(box, el('p', { class: 'empty', text: q || state.linkFilter !== 'all' || state.linkTag || state.linkFolder !== 'all' ? 'No links match.' : 'No links yet. Paste one above.' }));
     return;
   }
-  box.replaceChildren(
+  fill(box, 
     ...links.map((l) => {
       const yt = youtubeId(l.url);
       const actions = el('div', { class: 'link-actions' },
@@ -1540,7 +1595,7 @@ function editLink(id) {
   $('#editNote').value = l.body;
   $('#editRefresh').checked = !hasPreview(l);
   const tagEd = tagEditor(l.meta?.tags || [], () => ({ url: $('#editUrl').value, title: $('#editTitle').value, description: l.meta?.description, site: l.meta?.site }));
-  $('#editTagsBox').replaceChildren(tagEd.node);
+  fill($('#editTagsBox'), tagEd.node);
   d.returnValue = '';
   d.showModal();
   d.addEventListener('close', async () => {
@@ -1609,7 +1664,7 @@ function generatorBlock(id1, id2) {
       const pass = generatePassphrase();
       $(`#${id1}`).value = pass;
       $(`#${id2}`).value = pass;
-      out.replaceChildren(
+      fill(out, 
         el('code', { class: 'gen-out', text: pass }),
         el('button', { class: 'btn small', type: 'button', onclick: () => copyValue(pass) }, icon('copy'), 'Copy'),
         el('p', { class: 'muted small', text: 'Save it now in your password manager, or write it down and keep it safe. It is not stored anywhere else.' }),
@@ -1644,7 +1699,7 @@ function renderSecrets() {
       el('p', { class: 'error', role: 'alert', hidden: true }),
       el('button', { class: 'btn primary', type: 'submit', text: 'Create vault' }),
     );
-    detail.replaceChildren(el('div', { class: 'secrets-page' }, form));
+    fill(detail, el('div', { class: 'secrets-page' }, form));
     $('#vaultPass').focus();
     return;
   }
@@ -1659,7 +1714,7 @@ function renderSecrets() {
       el('button', { class: 'btn primary', type: 'submit', text: 'Unlock' }),
       el('p', { class: 'muted small', text: 'Locks again after 10 minutes without activity.' }),
     );
-    detail.replaceChildren(el('div', { class: 'secrets-page' }, form));
+    fill(detail, el('div', { class: 'secrets-page' }, form));
     $('#unlockPass').focus();
     return;
   }
@@ -1709,7 +1764,7 @@ function renderSecrets() {
     ),
   );
 
-  detail.replaceChildren(
+  fill(detail, 
     el('div', { class: 'secrets-page' },
       listHeader('Secrets', el('div', { class: 'head-actions' },
         el('button', { class: 'btn small', type: 'button', text: 'Change passphrase', onclick: () => { vault.changing = true; renderSecrets(); } }),
@@ -1759,10 +1814,10 @@ async function renderSecretItems() {
     .sort((a, b) => (a.p.data?.name || '').localeCompare(b.p.data?.name || ''));
 
   if (!rows.length) {
-    box.replaceChildren(el('p', { class: 'empty', text: q || vault.filter !== 'all' ? 'Nothing matches.' : 'No secrets yet. Add one above.' }));
+    fill(box, el('p', { class: 'empty', text: q || vault.filter !== 'all' ? 'Nothing matches.' : 'No secrets yet. Add one above.' }));
     return;
   }
-  box.replaceChildren(
+  fill(box, 
     ...rows.map(({ it, p }) => {
       if (p.error) {
         return el('div', { class: 'secret-row' },
@@ -2105,7 +2160,7 @@ function showDriveInfo(d) {
 $('#driveBtn').addEventListener('click', async () => {
   $('#menu').close();
   $('#driveDialog').showModal();
-  $('#driveBody').replaceChildren(el('p', { class: 'muted', text: 'Checking…' }));
+  fill($('#driveBody'), el('p', { class: 'muted', text: 'Checking…' }));
   try {
     renderDrive((await api.drive()).data);
   } catch (err) {
@@ -2123,9 +2178,9 @@ const driveFlow = { started: false };
 function renderDrive(d, error = '') {
   const body = $('#driveBody');
   const err = el('p', { class: 'error', role: 'alert', text: error, hidden: !error });
-  if (!d) return body.replaceChildren(err);
+  if (!d) return fill(body, err);
   if (!d.available) {
-    return body.replaceChildren(
+    return fill(body, 
       el('p', { text: 'This server was built without rclone, which does the uploading.' }),
       el('p', { class: 'muted small', text: 'On the server, update and rebuild: git pull, then docker compose up -d --build. Then open this again.' }),
       err,
@@ -2137,7 +2192,7 @@ function renderDrive(d, error = '') {
       upload.textContent = 'Uploading…';
       try { renderDrive((await api.driveUpload()).data); } catch (ex) { renderDrive(d, ex.message); }
     } });
-    return body.replaceChildren(
+    return fill(body, 
       el('p', { class: 'drive-ok' }, icon('task'), ` Connected. Backups go to the folder "${d.folder}" in your Google Drive.`),
       el('p', { class: 'muted small', text: describeDrive(d) }),
       el('p', { class: 'muted small', text: 'mimnotes can only see the files it puts there (Google "drive.file" access), not the rest of your Drive.' }),
@@ -2182,7 +2237,7 @@ function renderDrive(d, error = '') {
       const { data } = await api.driveConnect();
       driveFlow.started = true;
       if (win) { win.opener = null; win.location.href = data.url; }
-      linkBox.replaceChildren(el('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: 'Sign-in did not open? Tap here.' }));
+      fill(linkBox, el('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: 'Sign-in did not open? Tap here.' }));
       linkBox.hidden = false;
       start.textContent = 'Open it again';
       paste.focus();
@@ -2195,7 +2250,7 @@ function renderDrive(d, error = '') {
       start.disabled = false;
     }
   } });
-  body.replaceChildren(
+  fill(body, 
     el('p', { class: 'muted small', text: 'Nightly backups (all notes, journal and links; secrets stay encrypted) are copied to a folder in your Google Drive. 30 days are kept.' }),
     el('ol', { class: 'drive-steps' },
       el('li', {}, el('strong', { text: 'Sign in to Google' }), el('div', { class: 'row' }, start), linkBox),
@@ -2272,7 +2327,7 @@ function applyLayout() {
   const btn = $('#listBtn');
   if (btn) {
     const label = hidden ? 'Show the list' : 'Hide the list';
-    btn.replaceChildren(icon('sidebar'));
+    fill(btn, icon('sidebar'));
     btn.title = label;
     btn.setAttribute('aria-label', label);
     btn.setAttribute('aria-pressed', String(hidden));
@@ -2377,7 +2432,7 @@ async function onImportPick(input) {
     const skipped = [];
     if (report.media) skipped.push(`${report.media} photo/attachment file(s)`);
     if (report.other) skipped.push(`${report.other} other file(s)`);
-    summary.replaceChildren(
+    fill(summary, 
       el('strong', { text: `Found ${notes} note(s)${folderCount ? ` in ${plural(folderCount, 'folder')}` : ''} and ${days} journal entr${days === 1 ? 'y' : 'ies'}.` }),
       skipped.length ? el('div', { class: 'muted', text: `Skipped ${skipped.join(' and ')}.` }) : null,
       report.errors.length ? el('div', { class: 'error', text: `${report.errors.length} file(s) could not be read:` }) : null,

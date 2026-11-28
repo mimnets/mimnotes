@@ -654,3 +654,10 @@ input[type="time"], input[type="email"] {
 
 .lang-btn { font: 650 1rem var(--font); min-width: 36px; }
 .lang-btn.on { background: var(--accent-soft); color: var(--accent); }
+
+/* current folder (where New puts notes) */
+.tree-row.selected { background: var(--accent-soft); }
+.tree-row.selected .tree-name { color: var(--accent); }
+.new-here { display: flex; align-items: center; gap: 4px; margin: -6px 4px 10px; }
+.new-here .ic { width: 14px; height: 14px; color: var(--accent); }
+.new-here strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
