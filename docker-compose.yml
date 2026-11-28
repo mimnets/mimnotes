@@ -1,0 +1,35 @@
+name: mimnotes
+
+services:
+  mimnotes:
+    build: .
+    image: mimnotes:latest
+    container_name: mimnotes
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: ${TZ:-UTC}
+    ports:
+      # Your HTTPS reverse proxy forwards to this port.
+      - "${APP_PORT:-3000}:3000"
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+
+  mimnotes-backup:
+    image: rclone/rclone:1
+    container_name: mimnotes-backup
+    restart: unless-stopped
+    depends_on:
+      - mimnotes
+    entrypoint: ["/bin/sh", "/upload.sh"]
+    environment:
+      TZ: ${TZ:-UTC}
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-gdrive}
+      RCLONE_DEST: ${RCLONE_DEST:-mimnotes backup}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      UPLOAD_EVERY: ${UPLOAD_EVERY:-3600}
+    volumes:
+      - ./backups:/backups:ro
+      - ./rclone:/config/rclone
+      - ./backup/upload.sh:/upload.sh:ro
