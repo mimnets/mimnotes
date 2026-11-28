@@ -33,7 +33,10 @@ function run(args, { timeout = 30 * 60 * 1000 } = {}) {
 const lastLines = (s, n = 3) => s.trim().split('\n').slice(-n).join(' ').replace(/\s+/g, ' ').slice(0, 400);
 
 export class Drive {
-  constructor({ configDir, backupDir, remote = 'gdrive', dest = 'mimnotes backup', keepDays = 30, every = 3600, log = console.log }) {
+  constructor({ configDir, backupDir, remote = 'gdrive', dest = 'mimnotes backup', keepDays = 30, every = 3600, hasData = () => true, filesDir = null, fileList = () => [], log = console.log }) {
+    this.hasData = hasData;
+    this.filesDir = filesDir;
+    this.fileList = fileList;
     this.configDir = configDir;
     this.conf = path.join(configDir, 'rclone.conf');
     this.statusFile = path.join(configDir, 'mimnotes-upload.json');
@@ -189,6 +192,13 @@ export class Drive {
       await null;
       try {
         if (!this.available || !this.connected()) return this.status();
+        if (!this.hasData()) {
+          // A new, empty server must not touch the copies in Drive (the Markdown mirror would be emptied).
+          const msg = 'The database on the server is empty, so nothing was uploaded (your Drive copies are untouched).';
+          this.writeStatus({ lastError: msg, lastErrorAt: new Date().toISOString() });
+          this.log(`Google Drive upload skipped: ${msg}`);
+          return this.status();
+        }
         if (!fs.existsSync(path.join(this.backupDir, 'db'))) {
           const msg = 'No backup on the server yet. Tap ⋯ → Back up now.';
           this.writeStatus({ lastError: msg, lastErrorAt: new Date().toISOString() });
@@ -197,16 +207,29 @@ export class Drive {
         }
         const dest = `${this.remote}:${this.dest}`;
         this.log(`Uploading to Google Drive: ${dest}`);
+        // Markdown files that the mirror would delete or overwrite are moved to markdown-removed/<date>/
+        // instead, and only cleared after keepDays. So a mistake (or an older database) never wipes them.
+        const stamp = new Date().toISOString().slice(0, 10);
+        // Files (not videos: those stay on the server only), named by id; Files.md in the Markdown copy
+        // says which is which. Copied, never deleted, so a file deleted in the app stays in Drive.
+        const ids = this.filesDir ? this.fileList() : [];
+        const listFile = path.join(this.backupDir, 'drive-files.txt');
+        fs.writeFileSync(listFile, ids.map((id) => `${id}\n`).join(''));
         const steps = [
+          ...(ids.length ? [['copy', this.filesDir, `${dest}/files`, '--files-from', listFile]] : []),
           ['copy', path.join(this.backupDir, 'db'), `${dest}/db`, '--include', 'notes-*.sqlite'],
-          ['sync', path.join(this.backupDir, 'markdown'), `${dest}/markdown`],
+          ['sync', path.join(this.backupDir, 'markdown'), `${dest}/markdown`, '--backup-dir', `${dest}/markdown-removed/${stamp}`],
           ['copyto', path.join(this.backupDir, 'last-backup.json'), `${dest}/last-backup.json`],
           ['delete', `${dest}/db`, '--min-age', `${this.keepDays}d`, '--include', 'notes-*.sqlite'],
+          // Old removed copies, then the empty date folders. Exit code 3 = folder not there yet: nothing to clean.
+          ['delete', `${dest}/markdown-removed`, '--min-age', `${this.keepDays}d`],
+          ['rmdirs', `${dest}/markdown-removed`, '--leave-root'],
         ];
-        const names = { copy: 'snapshots', sync: 'Markdown copy', copyto: 'backup info', delete: 'removing old snapshots' };
+        const names = { copy: 'snapshots or files', sync: 'Markdown copy', copyto: 'backup info', delete: 'removing old copies', rmdirs: 'removing empty folders' };
         for (const args of steps) {
-          if (args[0] !== 'delete' && !fs.existsSync(args[1])) continue;
+          if (args[0] !== 'delete' && args[0] !== 'rmdirs' && !fs.existsSync(args[1])) continue;
           const r = await run([...args, '--contimeout', '30s', '--timeout', '2m', '--retries', '2'], { timeout: 10 * 60 * 1000 });
+          if (r.code === 3 && String(args[1]).endsWith('/markdown-removed')) continue;
           if (r.code !== 0) throw new Error(`${names[args[0]]}: ${r.code === null ? 'took over 10 minutes, stopped' : lastLines(r.out)}`);
         }
         this.writeStatus({ lastUpload: new Date().toISOString(), lastError: null });

@@ -1,18 +1,20 @@
-// Reminder emails through Resend (resend.com), set up from the app (⋯ → Email reminders).
-// Every minute the server checks reminders that have "Email me" on and sends one email for each time
-// a reminder goes off. Settings live in DATA_DIR/email.json (not in the database, so the API key is
+// Reminder emails through Resend (resend.com), set up from the app (⋯ → Email reminders), and
+// notifications to devices that turned them on (push.js). Every minute the server checks reminders and,
+// for each time one goes off, sends one notification to each device and (with "Email me" on) one email. Settings live in DATA_DIR/email.json (not in the database, so the API key is
 // never part of the backups copied to Google Drive). RESEND_API_KEY, REMINDER_EMAIL_TO and
 // REMINDER_EMAIL_FROM in .env are used when nothing was saved in the app.
 import fs from 'node:fs';
 import path from 'node:path';
 import { lastOccurrence } from '../public/js/remind.js';
 
-const CATCH_UP = 6 * 3600 * 1000; // after the server was down, still send reminders up to 6 hours late
+const CATCH_UP = 6 * 3600 * 1000; // after the server was down, still send reminder emails up to 6 hours late
+const PUSH_CATCH_UP = 3600 * 1000; // notifications are only useful close to the time: up to 1 hour late
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
 export class Reminders {
-  constructor(store, { dataDir, env = process.env, log = console.log }) {
+  constructor(store, { dataDir, push = null, env = process.env, log = console.log }) {
     this.store = store;
+    this.push = push;
     this.file = path.join(dataDir, 'email.json');
     this.env = env;
     this.log = log;
@@ -104,16 +106,31 @@ export class Reminders {
 
   async tick() {
     const s = this.settings();
-    if (!s.apiKey || !s.to) return;
+    const emailOn = !!(s.apiKey && s.to);
+    const pushOn = !!this.push?.hasDevices();
+    if (!emailOn && !pushOn) return;
     const now = Date.now();
     for (const r of this.store.liveItems()) {
-      if (r.type !== 'reminder' || !r.meta?.email || r.meta.done) continue;
+      if (r.type !== 'reminder' || r.meta?.done) continue;
       const when = lastOccurrence(r, now);
-      if (!when || now - when > CATCH_UP) continue;
+      if (!when) continue;
+      const late = now - when;
       const key = when.toISOString();
-      if (this.store.wasSent(r.id, key)) continue;
-      this.store.markSent(r.id, key); // first, so a failing send is not retried every minute
       const time = when.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+      // Push: every reminder, to every device that turned notifications on.
+      if (pushOn && late <= PUSH_CATCH_UP && !this.store.wasSent(r.id, `push@${key}`)) {
+        this.store.markSent(r.id, `push@${key}`);
+        const result = await this.push.send(
+          { title: r.title || 'Reminder', body: (r.body || time).slice(0, 1000), tag: `rem-${r.id}`, url: '/#/journal' },
+          { ttl: Math.max(60, Math.round((PUSH_CATCH_UP - late) / 1000)) },
+        );
+        this.log(`Reminder push: ${r.id} (${result.sent} sent${result.failed ? `, ${result.failed} failed` : ''})`);
+      }
+
+      // Email: only reminders with "Email me" on.
+      if (!emailOn || !r.meta?.email || late > CATCH_UP || this.store.wasSent(r.id, key)) continue;
+      this.store.markSent(r.id, key); // first, so a failing send is not retried every minute
       const lines = [r.title || 'Reminder', '', time];
       if (r.body) lines.push('', r.body);
       if (s.appUrl) lines.push('', `Open mimnotes: ${s.appUrl}/#/journal`);

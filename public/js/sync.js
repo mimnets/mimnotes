@@ -39,6 +39,11 @@ export const api = {
   driveCancel: () => call('POST', '/api/drive/cancel'),
   driveUpload: () => call('POST', '/api/drive/upload'),
   driveDisconnect: () => call('POST', '/api/drive/disconnect'),
+  changePassword: (current, password, signOutOthers) => call('POST', '/api/password', { current, password, signOutOthers }),
+  push: () => call('GET', '/api/push'),
+  pushSubscribe: (subscription) => call('POST', '/api/push/subscribe', { subscription }),
+  pushUnsubscribe: (endpoint) => call('POST', '/api/push/unsubscribe', { endpoint }),
+  pushTest: (endpoint) => call('POST', '/api/push/test', { endpoint }),
 };
 
 const newId = () => crypto.randomUUID().replace(/-/g, '');
@@ -231,9 +236,14 @@ export class Sync extends EventTarget {
 
   async pull() {
     let since = (await db.get('kv', 'seq')) || 0;
+    const known = await db.get('kv', 'epoch');
     const changed = [];
     for (;;) {
       const { data } = await call('GET', `/api/changes?since=${since}`);
+      if (data.behind || (known && data.epoch && data.epoch !== known)) return this.redownload(data.epoch);
+      // A copy made before the server had epochs can't be checked: download it all once, quietly.
+      if (!known && data.epoch && since > 0) return this.redownload(data.epoch, true);
+      if (data.epoch && data.epoch !== known) await db.put('kv', 'epoch', data.epoch);
       for (const item of data.items) {
         if (await db.get('pending', item.id)) continue; // local edit wins until it is pushed
         await this.storeServer(item);
@@ -244,6 +254,23 @@ export class Sync extends EventTarget {
       if (!data.more) break;
     }
     if (changed.length) this.emit('change', { ids: changed, remote: true });
+  }
+
+  // The server's database was restored from a backup or replaced: drop this device's copy of the
+  // server data and download it all again. Changes not yet sent (the outbox) are kept and sent after.
+  async redownload(epoch, quiet = false) {
+    const vaultBefore = this.list('vault')[0]?.body;
+    await db.clear('items');
+    await db.put('kv', 'seq', 0);
+    if (epoch) await db.put('kv', 'epoch', epoch);
+    else await db.del('kv', 'epoch');
+    this.items.clear();
+    await this.load(); // puts the outbox items back on top
+    if (!quiet) this.emit('notice', { message: 'The data on the server was restored or moved, so this device downloaded everything again.' });
+    await this.pull();
+    this.emit('change', { ids: [...this.items.keys()], remote: true, all: true });
+    if (this.list('vault')[0]?.body !== vaultBefore) this.emit('vault-replaced');
+    if ((await this.pendingCount()) > 0) this.again = true;
   }
 
   async reset() {

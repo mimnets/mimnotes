@@ -9,6 +9,8 @@ import { Backup } from './backup.js';
 import { getPreview, getImage } from './preview.js';
 import { Drive } from './drive.js';
 import { Reminders } from './reminders.js';
+import { Push } from './push.js';
+import { Files } from './files.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -92,8 +94,37 @@ pw = loadPassword();
 // rclone looks for its settings here.
 process.env.RCLONE_CONFIG = path.join(RCLONE_DIR, 'rclone.conf');
 const store = openDb(path.join(DATA_DIR, 'notes.sqlite'));
+
+// Restored or swapped database? data/sync-state.json remembers the newest change number this server
+// handed out, outside the database. If the database is now behind it (an older snapshot was put back),
+// or is a different database, a new sync epoch makes every device download everything again.
+// Without this, devices skip the next changes until the number catches up (see HANDOFF.md).
+const SYNC_STATE = path.join(DATA_DIR, 'sync-state.json');
+let syncEpoch = store.epoch();
+{
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(SYNC_STATE, 'utf8')); } catch { /* first start with this version, or a new server */ }
+  const seq = store.curSeq();
+  const why = !syncEpoch ? 'no sync epoch yet'
+    : !saved ? 'no sync-state.json (new server, or first start of this version)'
+    : saved.epoch !== syncEpoch ? 'a different database file'
+    : seq < saved.seq ? `the database went back from change ${saved.seq} to ${seq}`
+    : '';
+  if (why) {
+    syncEpoch = store.newEpoch();
+    if (store.itemCount() > 0) log(`Sync epoch renewed (${why}): devices will download everything again on their next sync.`);
+  }
+}
+const saveSyncState = (seq) => {
+  try { fs.writeFileSync(SYNC_STATE, JSON.stringify({ epoch: syncEpoch, seq })); } catch (err) { log(`Could not write sync-state.json: ${err.message}`); }
+};
+saveSyncState(store.curSeq());
+store.onChange = saveSyncState;
 const backup = new Backup(store, { dir: BACKUP_DIR, time: env.BACKUP_TIME, keepLocal: env.BACKUP_KEEP_LOCAL, log });
-const reminders = new Reminders(store, { dataDir: DATA_DIR, log });
+const push = new Push({ dataDir: DATA_DIR, store, log });
+const reminders = new Reminders(store, { dataDir: DATA_DIR, push, log });
+const MAX_FILE_MB = Math.max(1, Number(env.MAX_FILE_MB) || 500);
+const files = new Files({ dataDir: DATA_DIR, store, maxBytes: MAX_FILE_MB * 1024 * 1024, log });
 const drive = new Drive({
   configDir: RCLONE_DIR,
   backupDir: BACKUP_DIR,
@@ -101,6 +132,9 @@ const drive = new Drive({
   dest: env.RCLONE_DEST,
   keepDays: env.BACKUP_KEEP_DAYS,
   every: env.UPLOAD_EVERY,
+  hasData: () => store.itemCount() > 0,
+  filesDir: files.dir,
+  fileList: () => files.driveList(),
   log,
 });
 
@@ -261,7 +295,10 @@ async function api(req, res, url) {
 
   if (route === '/logout' && method === 'POST') {
     const sid = cookies(req).sid;
-    if (sid) store.removeSession(hashToken(sid));
+    if (sid) {
+      store.removeSession(hashToken(sid));
+      push.dropSession(hashToken(sid)); // a signed-out device gets no more notifications
+    }
     return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
   }
 
@@ -269,19 +306,71 @@ async function api(req, res, url) {
   if (method !== 'GET' && !sameOrigin(req)) return fail(res, 403, 'Forbidden');
 
   if (route === '/me' && method === 'GET') {
-    return send(res, 200, { ok: true, counts: store.counts(), backup: backup.status(), drive: drive.status() });
+    return send(res, 200, { ok: true, counts: store.counts(), backup: backup.status(), drive: drive.status(), passwordFromEnv: !!pw?.fromEnv });
+  }
+
+  // Change the sign-in password. Needs the current one; other devices are signed out unless asked not to.
+  if (route === '/password' && method === 'POST') {
+    if (pw?.fromEnv) return fail(res, 409, 'The password is set as APP_PASSWORD in .env on the server. Change it there and restart (docker compose up -d).');
+    const ip = clientIp(req);
+    if (throttled(ip)) return fail(res, 429, 'Too many attempts. Try again in 15 minutes.');
+    const { current, password, signOutOthers } = await readJson(req, 4096);
+    if (!checkPassword(current)) {
+      recordFailure(ip);
+      log(`Wrong current password on password change from ${ip}`);
+      return fail(res, 403, 'The current password is wrong.');
+    }
+    if (typeof password !== 'string' || password.length < 10 || password.length > 1024) return fail(res, 422, 'Use at least 10 characters.');
+    if (password === current) return fail(res, 422, 'The new password is the same as the current one.');
+    savePassword(password);
+    const signedOut = signOutOthers === false ? 0 : store.removeOtherSessions(hashToken(cookies(req).sid));
+    log(`Sign-in password changed${signedOut ? `; ${signedOut} other session(s) signed out` : ''}`);
+    return send(res, 200, { ok: true, signedOut });
+  }
+
+  // Notifications when the app is closed (Web Push). The subscription is tied to this device's session.
+  if (route.startsWith('/push')) {
+    try {
+      if (route === '/push' && method === 'GET') return send(res, 200, push.status());
+      const body = method === 'POST' ? await readJson(req, 16384) : {};
+      if (route === '/push/subscribe' && method === 'POST') {
+        if (typeof body.replaces === 'string') push.unsubscribe(body.replaces);
+        const origin = req.headers.origin && /^https?:\/\/[^/]+$/.test(req.headers.origin) ? req.headers.origin : '';
+        return send(res, 200, push.subscribe(body.subscription, hashToken(cookies(req).sid), origin));
+      }
+      if (route === '/push/unsubscribe' && method === 'POST') return send(res, 200, push.unsubscribe(String(body.endpoint || '')));
+      if (route === '/push/test' && method === 'POST') {
+        const r = await push.send({ title: 'mimnotes', body: 'Notifications are on for this device.', tag: 'mimnotes-test', url: '/#/journal' }, { endpoint: String(body.endpoint || ''), ttl: 300 });
+        if (!r.sent) throw new Error(r.lastError || (r.gone ? 'This device is no longer subscribed. Turn notifications off and on again.' : 'This device is not subscribed on the server.'));
+        return send(res, 200, push.status());
+      }
+    } catch (err) {
+      return fail(res, 422, err.message);
+    }
   }
 
   if (route === '/changes' && method === 'GET') {
-    return send(res, 200, store.changes(url.searchParams.get('since')));
+    return send(res, 200, { ...store.changes(url.searchParams.get('since')), epoch: syncEpoch });
   }
+
+  // Files: upload (raw body, streamed to disk) and download (with Range for audio/video).
+  const fm = route.match(/^\/files\/([^/]+)$/);
+  if (fm) {
+    const id = decodeURIComponent(fm[1]);
+    if (method === 'PUT') {
+      const result = await files.receive(req, id, { name: url.searchParams.get('name'), parent: url.searchParams.get('parent') || '' });
+      return send(res, 200, result);
+    }
+    if (method === 'GET' || method === 'HEAD') return files.serve(req, res, id, { download: url.searchParams.has('dl'), securityHeaders: SECURITY_HEADERS });
+  }
+  if (route === '/files' && method === 'GET') return send(res, 200, { maxMb: MAX_FILE_MB });
 
   const m = route.match(/^\/items\/([^/]+)$/);
   if (m) {
     const id = decodeURIComponent(m[1]);
     if (method === 'PUT') {
       const body = await readJson(req);
-      const result = store.put(id, body.item, body.baseVersion);
+      const result = store.put(id, body.item, body.baseVersion); // a new file item is refused here: it comes from an upload
       return result.conflict ? send(res, 409, { error: 'Changed on another device', item: result.conflict }) : send(res, 200, result);
     }
     if (method === 'DELETE') {
@@ -437,12 +526,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Big uploads on a slow phone connection can take a while (Node's default stops a request after 5 minutes).
+server.requestTimeout = 2 * 3600 * 1000;
+
 server.listen(PORT, () => {
   log(`mimnotes listening on port ${PORT} (data: ${DATA_DIR}, backups: ${BACKUP_DIR})`);
   if (!pw) log(`First start: open the app in your browser within ${SETUP_WINDOW / 60_000} minutes to make your sign-in password.`);
   backup.start();
   drive.start();
   reminders.start();
+  files.start();
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

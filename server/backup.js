@@ -3,6 +3,7 @@
 // The rclone container uploads the BACKUP_DIR folder to Google Drive.
 import fs from 'node:fs';
 import path from 'node:path';
+import { REPEATS, nextOccurrence } from '../public/js/remind.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -118,6 +119,26 @@ function writeMarkdown(store, dir) {
     .map(([label, ls]) => (label ? `## ${label}\n\n${ls.join('\n')}` : ls.join('\n')));
   wanted.set('Links.md', `# Links\n\n${sections.join('\n\n')}\n`);
 
+  const reminders = items.filter((i) => i.type === 'reminder');
+  wanted.set('Reminders.md', remindersMarkdown(reminders));
+
+  // Files.md: which file is which. The files themselves are in Drive under files/<id> (not videos:
+  // those are only on the server, in data/files/<id>).
+  const fileItems = items.filter((i) => i.type === 'file');
+  const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const fileGroups = new Map();
+  for (const f of fileItems.sort((a, b) => a.title.localeCompare(b.title))) {
+    const folder = byId.get(f.parent);
+    const label = folder && folder.type === 'folder' ? [...pathOf(folder), folder].map((p) => p.title || 'Untitled').join(' / ') : '';
+    if (!fileGroups.has(label)) fileGroups.set(label, []);
+    const where = f.meta?.kind === 'video' ? 'server only' : `files/${f.id}`;
+    fileGroups.get(label).push(`- ${f.title.replace(/[[\]]/g, '')} · ${size(f.meta?.size || 0)} · ${localDay(new Date(f.createdAt))} · ${where}`);
+  }
+  const fileSections = [...fileGroups.entries()]
+    .sort((a, b) => (a[0] === '' ? -1 : b[0] === '' ? 1 : a[0].localeCompare(b[0])))
+    .map(([label, ls]) => (label ? `## ${label}\n\n${ls.join('\n')}` : ls.join('\n')));
+  wanted.set('Files.md', `# Files\n\nIn Google Drive each file is under files/ with the id shown. Videos are kept on the server only (data/files/).\n\n${fileSections.join('\n\n')}\n`);
+
   for (const d of dirs) fs.mkdirSync(path.join(dir, d), { recursive: true });
   for (const sub of ['Notes', 'Journal']) {
     for (const f of listFiles(dir, sub)) {
@@ -133,7 +154,33 @@ function writeMarkdown(store, dir) {
     try { same = fs.readFileSync(file, 'utf8') === content; } catch { /* new file */ }
     if (!same) fs.writeFileSync(file, content);
   }
-  return { notes, journal: usedDays.size, links: links.length };
+  return { notes, journal: usedDays.size, links: links.length, reminders: reminders.length, files: fileItems.length };
+}
+
+const localTime = (d) => `${localDay(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// Reminders.md: open reminders first (soonest first), then done ones. Times are in the server's TZ.
+function remindersMarkdown(reminders, now = Date.now()) {
+  const line = (r) => {
+    const m = r.meta || {};
+    const repeat = m.repeat && m.repeat !== 'none' ? REPEATS[m.repeat] : '';
+    const next = m.done ? null : nextOccurrence(r, now);
+    const parts = [`${r.day} ${m.time || '09:00'}`];
+    if (repeat) parts.push(repeat);
+    if (m.email) parts.push('email');
+    if (repeat && next) parts.push(`next ${localTime(next)}`);
+    const title = (r.title || 'Reminder').replace(/\s+/g, ' ');
+    const note = r.body ? `\n  ${r.body.replace(/\s*\n\s*/g, ' ')}` : '';
+    return `- [${m.done ? 'x' : ' '}] ${title} · ${parts.join(' · ')}${note}`;
+  };
+  const when = (r) => `${r.day} ${r.meta?.time || ''}`;
+  const open = reminders.filter((r) => !r.meta?.done).sort((a, b) => when(a).localeCompare(when(b)));
+  const done = reminders.filter((r) => r.meta?.done).sort((a, b) => when(b).localeCompare(when(a)));
+  const out = ['# Reminders', ''];
+  if (!reminders.length) out.push('No reminders.');
+  if (open.length) out.push(...open.map(line), '');
+  if (done.length) out.push('## Done', '', ...done.map(line));
+  return `${out.join('\n').trimEnd()}\n`;
 }
 
 export class Backup {
@@ -158,6 +205,8 @@ export class Backup {
 
   run() {
     if (this.running) throw new Error('A backup is already running');
+    // A new, empty database (e.g. a new server before the data was copied in) must never replace a good backup.
+    if (this.store.itemCount() === 0) throw new Error('Nothing to back up: the database is empty. Copy your data in first (README: Move to a new server).');
     this.running = true;
     try {
       const day = localDay();
@@ -177,7 +226,7 @@ export class Backup {
       const counts = writeMarkdown(this.store, path.join(this.dir, 'markdown'));
       const status = { at: new Date().toISOString(), file: path.basename(file), ...counts };
       fs.writeFileSync(this.statusFile, JSON.stringify(status, null, 2));
-      this.log(`Backup written: ${status.file} (${counts.notes} notes, ${counts.journal} journal, ${counts.links} links)`);
+      this.log(`Backup written: ${status.file} (${counts.notes} notes, ${counts.journal} journal, ${counts.links} links, ${counts.reminders} reminders, ${counts.files} files)`);
       return status;
     } finally {
       this.running = false;
@@ -203,7 +252,8 @@ export class Backup {
 
   start() {
     const last = this.status();
-    if (!last || Date.now() - Date.parse(last.at) > 24 * 3600 * 1000) this.safeRun();
+    const due = !last || Date.now() - Date.parse(last.at) > 24 * 3600 * 1000;
+    if (due && this.store.itemCount() > 0) this.safeRun(); // nothing to save yet on a new, empty server
     const schedule = () => {
       this.timer = setTimeout(() => {
         this.safeRun();

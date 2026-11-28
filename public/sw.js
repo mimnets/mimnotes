@@ -1,14 +1,34 @@
 // Service worker: keeps the app itself available offline. Notes are stored by the app in IndexedDB.
-const CACHE = 'mimnotes-shell-v8';
+const CACHE = 'mimnotes-shell-v16';
 const SHELL = [
   '/',
   '/index.html',
   '/app.css',
   '/js/app.js',
+  '/js/core.js',
+  '/js/ui.js',
+  '/js/tree.js',
+  '/js/folders.js',
+  '/js/notes.js',
+  '/js/journal.js',
+  '/js/editor.js',
+  '/js/reminders.js',
+  '/js/links.js',
+  '/js/secrets.js',
+  '/js/login.js',
+  '/js/menu.js',
+  '/js/drive.js',
+  '/js/notifications.js',
+  '/js/layout.js',
+  '/js/importer.js',
   '/js/sync.js',
   '/js/store.js',
   '/js/render.js',
   '/js/vault.js',
+  '/js/quickunlock.js',
+  '/js/reorder.js',
+  '/js/files.js',
+  '/js/player.js',
   '/js/import.js',
   '/js/tags.js',
   '/js/remind.js',
@@ -69,14 +89,52 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+// A reminder sent by the server while the app is closed (Web Push). Same tag as the in-app alert,
+// so one replaces the other instead of showing twice.
+self.addEventListener('push', (event) => {
+  let m = {};
+  try { m = event.data ? event.data.json() : {}; } catch { m = { body: event.data?.text() || '' }; }
+  event.waitUntil(self.registration.showNotification(m.title || 'mimnotes', {
+    body: m.body || '',
+    tag: m.tag || undefined,
+    renotify: !!m.tag,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    data: { url: typeof m.url === 'string' && m.url.startsWith('/') ? m.url : '/#/journal' },
+  }));
+});
+
+// The browser renewed the subscription: tell the server the new one.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    let sub = event.newSubscription;
+    if (!sub) {
+      let key = event.oldSubscription?.options?.applicationServerKey;
+      if (!key) {
+        const res = await fetch('/api/push', { credentials: 'same-origin', headers: { 'X-Notes-App': '1' } });
+        if (!res.ok) return;
+        key = (await res.json()).publicKey;
+      }
+      sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    }
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Notes-App': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscription: sub.toJSON(), replaces: event.oldSubscription?.endpoint }),
+    });
+  })().catch(() => {}));
+});
+
 // Tapping a reminder alert opens (or focuses) the app on the Journal.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const url = event.notification.data?.url || '/#/journal';
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) {
-      if ('focus' in w) { w.navigate?.('/#/journal'); return w.focus(); }
+      if ('focus' in w) { w.navigate?.(url); return w.focus(); }
     }
-    return self.clients.openWindow('/#/journal');
+    return self.clients.openWindow(url);
   })());
 });

@@ -1,4 +1,5 @@
 // SQLite storage for notes, journal entries and links (built-in node:sqlite, no dependencies).
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 // secret and vault items hold only encrypted text made in the browser; the server cannot read them.
@@ -6,9 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 // (parent = folder id); a note can also sit under another note (a sub-note). Secrets keep their folder inside
 // their encrypted data, so the server never learns where a secret is filed.
 // reminder items: title = what, body = note, day = first date, meta = { time, repeat, email, done }.
-export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault', 'folder', 'reminder']);
+// file items: title = file name, meta = { size, ext, kind } set by the upload (files.js), bytes in DATA_DIR/files.
+export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault', 'folder', 'reminder', 'file']);
 const REPEATS = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly']);
-const NESTED = new Set(['note', 'link', 'folder']);
+const NESTED = new Set(['note', 'link', 'folder', 'file']);
 const ENCRYPTED = new Set(['secret', 'vault']);
 const LIMITS = { title: 500, body: 2_000_000, url: 2048 };
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -101,6 +103,12 @@ function cleanMeta(m) {
   return Object.keys(out).length ? JSON.stringify(out) : '';
 }
 
+// Folders: { order } = position among the folders next to it (set by dragging). No order = A–Z after the ordered ones.
+function cleanFolder(m) {
+  const order = Number(m?.order);
+  return Number.isFinite(order) && Math.abs(order) < 1e12 ? JSON.stringify({ order }) : '';
+}
+
 function cleanReminder(m) {
   const out = {};
   out.time = typeof m?.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(m.time) ? m.time : '09:00';
@@ -126,7 +134,7 @@ function validate(input) {
     body: str(input.body, 'body'),
     url: str(input.url, 'url'),
     day: typeof input.day === 'string' ? input.day : '',
-    meta: input.type === 'link' ? cleanMeta(input.meta) : input.type === 'reminder' ? cleanReminder(input.meta) : '',
+    meta: input.type === 'link' ? cleanMeta(input.meta) : input.type === 'reminder' ? cleanReminder(input.meta) : input.type === 'folder' ? cleanFolder(input.meta) : '',
     parent: NESTED.has(input.type) && typeof input.parent === 'string' ? input.parent : '',
   };
   if (item.parent && !ID_RE.test(item.parent)) throw new ValidationError('Bad folder');
@@ -136,7 +144,8 @@ function validate(input) {
   }
   if ((item.type === 'journal' || item.type === 'reminder') && !DAY_RE.test(item.day)) throw new ValidationError('A date is needed');
   if (item.type !== 'journal' && item.type !== 'reminder') item.day = '';
-  if (item.type === 'folder') item.body = '';
+  if (item.type === 'folder' || item.type === 'file') item.body = '';
+  if (item.type === 'file') item.url = '';
   if (item.type === 'link') {
     let u;
     try { u = new URL(item.url); } catch { throw new ValidationError('Link needs a valid URL'); }
@@ -163,12 +172,16 @@ class Store {
       changes: db.prepare('SELECT * FROM items WHERE seq > ? ORDER BY seq LIMIT ?'),
       live: db.prepare('SELECT * FROM items WHERE deleted = 0 ORDER BY type, created_at'),
       counts: db.prepare('SELECT type, COUNT(*) AS n FROM items WHERE deleted = 0 GROUP BY type'),
+      itemCount: db.prepare('SELECT COUNT(*) AS n FROM items'),
+      metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
+      metaSet: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
       sentGet: db.prepare('SELECT 1 FROM reminder_sent WHERE id = ? AND occurrence = ?'),
       sentAdd: db.prepare('INSERT OR IGNORE INTO reminder_sent (id, occurrence, sent_at) VALUES (?, ?, ?)'),
       sentPrune: db.prepare('DELETE FROM reminder_sent WHERE sent_at < ?'),
       sessionAdd: db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)'),
       sessionGet: db.prepare('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?'),
       sessionDel: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
+      sessionDelOthers: db.prepare('DELETE FROM sessions WHERE token_hash != ?'),
       sessionPrune: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     };
   }
@@ -189,17 +202,48 @@ class Store {
     return toClient(this.q.get.get(id));
   }
 
+  curSeq() {
+    return this.q.curSeq.get().seq;
+  }
+
+  // Items ever stored, deleted ones included. 0 = a new, empty database.
+  itemCount() {
+    return this.q.itemCount.get().n;
+  }
+
+  // The sync "epoch": devices download everything again when it changes (see server.js, checkRestore).
+  epoch() {
+    return this.q.metaGet.get('epoch')?.value || '';
+  }
+
+  newEpoch() {
+    const epoch = crypto.randomUUID();
+    this.q.metaSet.run('epoch', epoch);
+    return epoch;
+  }
+
+  // Called after every write with the new change number (server.js keeps it outside the database).
+  changed() {
+    this.onChange?.(this.curSeq());
+  }
+
   // Create or update. baseVersion is the version the client edited; a mismatch is a conflict.
-  put(id, input, baseVersion) {
+  // fileMeta: only from the upload (files.js). A file's size and type can't be changed from the browser.
+  put(id, input, baseVersion, fileMeta = null) {
     if (!ID_RE.test(id)) throw new ValidationError('Bad id');
     const item = validate(input);
     if (item.parent === id) throw new ValidationError('An item cannot be inside itself');
-    return this.transaction(() => {
+    const out = this.transaction(() => {
       const existing = this.q.get.get(id);
       const now = Date.now();
       if (existing) {
         if (existing.version !== Number(baseVersion)) return { conflict: toClient(existing) };
         if (existing.type !== item.type) throw new ValidationError('Item type cannot change');
+      }
+      if (item.type === 'file') {
+        if (fileMeta) item.meta = JSON.stringify(fileMeta);
+        else if (existing && !existing.deleted) item.meta = existing.meta;
+        else throw new ValidationError('Upload the file first');
       }
       const seq = this.q.nextSeq.get().seq;
       const row = { id, ...item, updated_at: now, seq };
@@ -212,27 +256,38 @@ class Store {
       }
       return { item: toClient(this.q.get.get(id)) };
     });
+    if (!out.conflict) this.changed();
+    return out;
   }
 
   remove(id, baseVersion) {
     if (!ID_RE.test(id)) throw new ValidationError('Bad id');
-    return this.transaction(() => {
+    const out = this.transaction(() => {
       const existing = this.q.get.get(id);
       if (!existing) return { item: null };
       if (existing.deleted) return { item: toClient(existing) };
       if (existing.version !== Number(baseVersion)) return { conflict: toClient(existing) };
       const seq = this.q.nextSeq.get().seq;
       this.q.tombstone.run({ id, updated_at: Date.now(), version: existing.version + 1, seq });
-      return { item: toClient(this.q.get.get(id)) };
+      return { item: toClient(this.q.get.get(id)), wrote: true };
     });
+    if (out.wrote) {
+      delete out.wrote;
+      this.changed();
+    }
+    return out;
   }
 
   changes(since, limit = 500) {
-    const rows = this.q.changes.all(Number(since) || 0, limit + 1);
+    since = Math.max(Number(since) || 0, 0);
+    const cur = this.curSeq();
+    // A device that has seen more changes than exist here is out of step (the database went back): it must start over.
+    if (since > cur) return { items: [], seq: 0, more: false, behind: true };
+    const rows = this.q.changes.all(since, limit + 1);
     const more = rows.length > limit;
     const items = rows.slice(0, limit).map(toClient);
-    const seq = items.length ? items[items.length - 1].seq : Math.max(Number(since) || 0, 0);
-    return { items, seq: more ? seq : Math.max(seq, this.q.curSeq.get().seq), more };
+    const seq = items.length ? items[items.length - 1].seq : since;
+    return { items, seq: more ? seq : Math.max(seq, cur), more };
   }
 
   liveItems() {
@@ -266,6 +321,11 @@ class Store {
 
   removeSession(hash) {
     this.q.sessionDel.run(hash);
+  }
+
+  // Signs out every other device; returns how many sessions were removed.
+  removeOtherSessions(hash) {
+    return Number(this.q.sessionDelOthers.run(hash).changes);
   }
 
   snapshot(file) {

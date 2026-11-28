@@ -16,13 +16,13 @@ function toB64(bytes) {
 }
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-async function deriveKey(passphrase, salt, iterations) {
+async function deriveKey(passphrase, salt, iterations, extractable = false) {
   const base = await crypto.subtle.importKey('raw', te.encode(passphrase.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     base,
     { name: 'AES-GCM', length: 256 },
-    false, // the key can never be exported from the browser
+    extractable, // normally false: the key can never be exported from the browser
     ['encrypt', 'decrypt'],
   );
 }
@@ -58,14 +58,34 @@ export async function createVault(passphrase) {
   return { key, body };
 }
 
+async function checkKey(key, cfg) {
+  try {
+    const c = await decrypt(key, cfg.check);
+    return c.check === CHECK;
+  } catch {
+    return false;
+  }
+}
+
 export async function unlockVault(passphrase, vaultBody) {
   const cfg = JSON.parse(vaultBody);
   const key = await deriveKey(passphrase, fromB64(cfg.salt), cfg.iterations);
-  try {
-    const c = await decrypt(key, cfg.check);
-    if (c.check !== CHECK) throw new Error();
-  } catch {
-    throw new Error('Wrong passphrase');
-  }
+  if (!(await checkKey(key, cfg))) throw new Error('Wrong passphrase');
   return key;
 }
+
+// Same, but also returns the raw key bytes once, so quick unlock (quickunlock.js) can keep it
+// wrapped on this device. The key used from then on is a non-exportable copy.
+export async function unlockVaultRaw(passphrase, vaultBody) {
+  const cfg = JSON.parse(vaultBody);
+  const exportable = await deriveKey(passphrase, fromB64(cfg.salt), cfg.iterations, true);
+  if (!(await checkKey(exportable, cfg))) throw new Error('Wrong passphrase');
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', exportable));
+  return { key: await importRawKey(raw), raw };
+}
+
+export const importRawKey = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+// True when the key opens this vault (false after the passphrase was changed on another device).
+export const keyFitsVault = (key, vaultBody) => checkKey(key, JSON.parse(vaultBody));
+export const vaultSalt = (vaultBody) => JSON.parse(vaultBody).salt;
