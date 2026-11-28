@@ -169,7 +169,7 @@ Then, in **Journal**, tap the bell (or the bell in a day's entry), set the time 
 
 ## Files
 
-**Files** in the sidebar, with **Audio**, **Documents** and **Media** under it (on phones and with a narrow sidebar, as tabs at the top of the page). Tap **Upload** or drop files on the page (several at once). They go into the folder picked in the folder box, and into the right section by type. Each file can be up to 500 MB (`MAX_FILE_MB` in `.env`).
+**Files** in the sidebar, with **Audio**, **Documents** and **Media** under it (on phones and with a narrow sidebar, as tabs at the top of the page). Tap **Upload** or drop files on the page (several at once). **Upload folder** (computers and Android) takes a whole folder; to send several folders at once, drop them on the page. Folders keep their sub-folders: matching folders are made inside the folder picked on the page, and a folder with the same name there is reused. Three files go up at a time; `.DS_Store`, `Thumbs.db` and `desktop.ini` are skipped. They go into the folder picked in the folder box, and into the right section by type. Each file can be up to 500 MB (`MAX_FILE_MB` in `.env`).
 
 - **Audio**: tap a track to play it; **Play all** / **Shuffle** play the tracks shown (folder and search apply), **+≡** adds one to the queue. The player stays at the bottom while you use the rest of the app: previous/next, play/pause, ±10 s, seek, speed (0.75–2×), volume, shuffle, repeat (off / all / one), and the queue (tap to jump, × to remove, Clear). On phones the lock screen and headphone buttons control it. The queue and position are remembered on each device; signing out clears them.
 - **Documents**: PDFs open in a new tab; other files download.

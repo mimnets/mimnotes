@@ -6,7 +6,8 @@ import { searchBox } from './app.js';
 import { newId, state, sync } from './core.js';
 import { folderFilter, moveItem } from './folders.js';
 import { enqueue, isPlaying, nowPlaying, playerEvents, playList, togglePlay } from './player.js';
-import { inFolder, liveFilter, pathOrNone } from './tree.js';
+import { bottomOrder } from './reorder.js';
+import { inFolder, liveFilter, parentId, pathOrNone } from './tree.js';
 import { $, actionSheet, ago, askName, confirmDialog, el, fill, icon, listHeader, matches, toast } from './ui.js';
 
 const uploads = new Map(); // temp id -> { name, size, loaded, xhr, error }
@@ -30,6 +31,13 @@ export function renderFiles() {
   state.editor = null;
   state.fileFolder = liveFilter(state.fileFolder);
   const picker = el('input', { type: 'file', multiple: true, hidden: true, id: 'filePicker', onchange: (e) => { uploadFiles([...e.target.files]); e.target.value = ''; } });
+  // A whole folder with its sub-folders (the browser lets you pick one folder at a time; drop several at once).
+  const folderPicker = el('input', { type: 'file', multiple: true, hidden: true, id: 'folderPicker', onchange: (e) => {
+    uploadFiles([...e.target.files].map((file) => ({ file, dirs: (file.webkitRelativePath || '').split('/').slice(0, -1) })));
+    e.target.value = '';
+  } });
+  folderPicker.webkitdirectory = true;
+  const canPickFolder = 'webkitdirectory' in folderPicker && !/iPhone|iPad|iPod/.test(navigator.userAgent);
   const counts = { audio: 0, docs: 0, media: 0 };
   for (const f of sync.list('file')) if (state.fileFolder === 'all' || inFolder(f, state.fileFolder)) counts[sectionOf(f)]++;
   const tabs = el('div', { class: 'file-tabs', role: 'tablist', 'aria-label': 'Kind of file' },
@@ -43,10 +51,12 @@ export function renderFiles() {
   fill($('#detail'),
     el('div', { class: 'links-page files-page' },
       listHeader(SECTIONS.find(([k]) => k === state.fileSection)[1], el('div', { class: 'head-actions' },
+        canPickFolder ? el('button', { class: 'btn small', type: 'button', title: 'Upload a folder with everything in it', onclick: () => $('#folderPicker').click() }, icon('folder-plus'), 'Upload folder') : null,
         el('button', { class: 'btn primary small', type: 'button', onclick: () => $('#filePicker').click() }, icon('upload'), 'Upload'))),
       picker,
+      folderPicker,
       el('p', { class: 'muted small files-hint' },
-        `PDFs, audio, video, pictures or any other file, up to ${maxMb} MB each. Drop files anywhere on this page. `,
+        `PDFs, audio, video, pictures or any other file, up to ${maxMb} MB each. Drop files or folders (several at once) anywhere on this page; folders keep their sub-folders. `,
         `New files go to ${into ? `“${sync.get(into)?.title || 'Untitled'}”` : 'no folder'} (the folder picked below). Videos are kept on your server only, not copied to Google Drive.`),
       el('div', { id: 'uploadList', class: 'upload-list' }),
       tabs,
@@ -168,14 +178,30 @@ async function deleteFile(id) {
 }
 
 // ---------- uploading ----------
+// Files, a picked folder, or several folders dropped at once. Folders keep their structure: matching
+// folders are made (or reused) inside the folder picked on the page. Three files go up at a time.
+
+const PARALLEL = 3;
+const JUNK = /^(\.ds_store|thumbs\.db|desktop\.ini|\.localized)$|^\._/i;
+const queue = []; // keys of uploads waiting their turn
+const batch = { total: 0, done: 0, failed: 0, folders: 0 };
+let active = 0;
 
 function renderUploads() {
   const box = $('#uploadList');
   if (!box) return;
-  fill(box, ...[...uploads.entries()].map(([key, u]) => {
+  const rows = [...uploads.entries()].filter(([, u]) => u.state !== 'waiting');
+  const waiting = queue.length;
+  const summary = batch.total > 1
+    ? el('div', { class: 'upload-summary' },
+        el('span', { text: `Uploading ${batch.done} of ${batch.total} done${batch.failed ? ` · ${batch.failed} failed` : ''}${waiting ? ` · ${waiting} waiting` : ''}` }),
+        el('progress', { max: batch.total, value: batch.done + batch.failed, 'aria-label': 'Upload progress' }),
+        el('button', { class: 'linkish', type: 'button', text: active || waiting ? 'Cancel all' : 'Dismiss', onclick: cancelAll }))
+    : null;
+  fill(box, summary, ...rows.map(([key, u]) => {
     const pct = u.size ? Math.floor((u.loaded / u.size) * 100) : 0;
     return el('div', { class: `upload-row${u.error ? ' failed' : ''}` },
-      el('span', { class: 'upload-name', text: u.name }),
+      el('span', { class: 'upload-name', text: u.path ? `${u.path} / ${u.name}` : u.name, title: u.name }),
       u.error
         ? el('span', { class: 'error small', text: u.error })
         : el('progress', { max: 100, value: pct, 'aria-label': `Uploading ${u.name}` }),
@@ -185,52 +211,149 @@ function renderUploads() {
   }));
 }
 
-export function uploadFiles(list) {
-  if (!list.length) return;
-  if (!navigator.onLine) return toast('You are offline: uploading needs the server.');
-  const parent = state.fileFolder === 'all' ? '' : state.fileFolder;
-  for (const file of list) {
-    const key = newId();
-    const u = { name: file.name, size: file.size, loaded: 0, xhr: null, error: '' };
-    uploads.set(key, u);
-    if (file.size > maxMb * 1048576) u.error = `Larger than ${maxMb} MB`;
-    else if (!file.size) u.error = 'The file is empty';
-    else send(key, u, file, parent);
-  }
+function cancelAll() {
+  for (const key of queue.splice(0)) uploads.delete(key);
+  for (const [key, u] of uploads) { u.xhr?.abort(); uploads.delete(key); }
+  Object.assign(batch, { total: 0, done: 0, failed: 0, folders: 0 });
   renderUploads();
 }
 
-function send(key, u, file, parent) {
-  const id = newId();
-  const xhr = new XMLHttpRequest();
-  u.xhr = xhr;
-  xhr.open('PUT', `/api/files/${id}?name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`);
-  xhr.setRequestHeader('X-Notes-App', '1');
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-  let last = 0;
-  xhr.upload.onprogress = (e) => {
-    u.loaded = e.loaded;
-    if (Date.now() - last > 200) { last = Date.now(); renderUploads(); }
-  };
-  xhr.onload = async () => {
-    let data = null;
-    try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
-    if (xhr.status === 200 && data?.item) {
-      uploads.delete(key);
-      await sync.storeServer(data.item);
-      sync.emit('change', { ids: [data.item.id], remote: true });
-      sync.sync();
+// Find (or make) each folder of the upload inside `base`. Returns path ("A/B") -> folder id.
+async function makeFolders(paths, base) {
+  const ids = new Map([['', base]]);
+  for (const path of [...paths].sort((a, b) => a.split('/').length - b.split('/').length)) {
+    const names = path.split('/');
+    let parent = base;
+    let key = '';
+    for (const name of names) {
+      key = key ? `${key}/${name}` : name;
+      if (ids.has(key)) { parent = ids.get(key); continue; }
+      const same = sync.list('folder').find((f) => parentId(f) === parent && f.title.trim().toLowerCase() === name.trim().toLowerCase());
+      if (same) parent = same.id;
+      else {
+        const order = bottomOrder(parent);
+        parent = (await sync.save({ type: 'folder', title: name.slice(0, 300), parent, ...(order !== null ? { meta: { order } } : {}) })).id;
+        batch.folders++;
+      }
+      ids.set(key, parent);
+    }
+  }
+  return ids;
+}
+
+// entries: [{ file, dirs: ['Music', 'Album'] }]
+export async function uploadFiles(entries) {
+  entries = entries.map((e) => (e instanceof File ? { file: e, dirs: [] } : e)).filter((e) => !JUNK.test(e.file.name));
+  if (!entries.length) return;
+  if (!navigator.onLine) return toast('You are offline: uploading needs the server.');
+  const base = state.fileFolder === 'all' ? '' : state.fileFolder;
+  const folders = await makeFolders(new Set(entries.map((e) => e.dirs.join('/')).filter(Boolean)), base);
+  if (!active && !queue.length) Object.assign(batch, { total: 0, done: 0, failed: 0, folders: batch.folders });
+  for (const { file, dirs } of entries) {
+    const key = newId();
+    const path = dirs.join('/');
+    const u = { name: file.name, path, size: file.size, loaded: 0, xhr: null, error: '', state: 'waiting', file, parent: folders.get(path) ?? base };
+    uploads.set(key, u);
+    batch.total++;
+    if (file.size > maxMb * 1048576) fail(u, `Larger than ${maxMb} MB`);
+    else if (!file.size) fail(u, 'The file is empty');
+    else queue.push(key);
+  }
+  pump();
+  renderUploads();
+  if (folders.size > 1 && state.route.tab === 'files') renderFiles();
+}
+
+function fail(u, msg) {
+  u.error = msg;
+  u.state = 'failed';
+  batch.failed++;
+}
+
+function pump() {
+  while (active < PARALLEL && queue.length) {
+    const key = queue.shift();
+    const u = uploads.get(key);
+    if (!u) continue;
+    active++;
+    send(key, u).finally(() => {
+      active--;
+      pump();
+      if (!active && !queue.length) finished();
+    });
+  }
+}
+
+function finished() {
+  if (batch.total > 1) {
+    const ok = batch.done;
+    toast(`Uploaded ${ok} file${ok === 1 ? '' : 's'}${batch.folders ? `, ${batch.folders} new folder${batch.folders === 1 ? '' : 's'}` : ''}${batch.failed ? `; ${batch.failed} failed (see the list)` : ''}`);
+  }
+  if (!batch.failed) Object.assign(batch, { total: 0, done: 0, failed: 0, folders: 0 });
+  else batch.folders = 0;
+  renderUploads();
+  if (state.route.tab === 'files') renderFiles();
+}
+
+function send(key, u) {
+  return new Promise((resolve) => {
+    const { file, parent } = u;
+    u.state = 'sending';
+    const id = newId();
+    const xhr = new XMLHttpRequest();
+    u.xhr = xhr;
+    xhr.open('PUT', `/api/files/${id}?name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`);
+    xhr.setRequestHeader('X-Notes-App', '1');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    let last = 0;
+    xhr.upload.onprogress = (e) => {
+      u.loaded = e.loaded;
+      if (Date.now() - last > 250) { last = Date.now(); renderUploads(); }
+    };
+    xhr.onload = async () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status === 200 && data?.item) {
+        uploads.delete(key);
+        batch.done++;
+        await sync.storeServer(data.item);
+        sync.emit('change', { ids: [data.item.id], remote: true });
+        sync.schedulePush(500);
+        if (batch.total <= 1) {
+          const sec = sectionOf(data.item);
+          const label = SECTIONS.find(([k]) => k === sec)[1];
+          toast(sec === state.fileSection ? `Uploaded ${file.name}` : `Uploaded ${file.name} to ${label} (Files → ${label})`);
+        }
+      } else {
+        fail(u, xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`);
+      }
       renderUploads();
-      const sec = sectionOf(data.item);
-      toast(sec === state.fileSection ? `Uploaded ${file.name}` : `Uploaded ${file.name} to ${SECTIONS.find(([k]) => k === sec)[1]} (Files → ${SECTIONS.find(([k]) => k === sec)[1]})`);
-      if (state.route.tab === 'files') renderFiles();
-    } else {
-      u.error = xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`;
-      renderUploads();
+      resolve();
+    };
+    xhr.onerror = () => { fail(u, 'Upload failed: no connection to the server'); renderUploads(); resolve(); };
+    xhr.onabort = () => resolve();
+    xhr.send(file);
+  });
+}
+
+// Everything dropped: files, and folders read with all their sub-folders.
+async function droppedEntries(roots, files) {
+  if (!roots.length) return [...files].map((file) => ({ file, dirs: [] }));
+  const out = [];
+  const walk = async (entry, dirs) => {
+    if (entry.isFile) {
+      try { out.push({ file: await new Promise((res, rej) => entry.file(res, rej)), dirs }); } catch { /* unreadable: skip */ }
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      for (;;) {
+        const part = await new Promise((res, rej) => reader.readEntries(res, rej)).catch(() => []);
+        if (!part.length) break; // readEntries gives at most ~100 at a time
+        for (const e of part) await walk(e, [...dirs, entry.name]);
+      }
     }
   };
-  xhr.onerror = () => { u.error = 'Upload failed: no connection to the server'; renderUploads(); };
-  xhr.send(file);
+  for (const r of roots) await walk(r, []);
+  return out;
 }
 
 // ---------- photos & videos ----------
@@ -354,9 +477,13 @@ document.addEventListener('dragover', (e) => {
 document.addEventListener('dragleave', (e) => {
   if (!e.relatedTarget) $('#detail')?.classList.remove('drop-files');
 });
-document.addEventListener('drop', (e) => {
+document.addEventListener('drop', async (e) => {
   $('#detail')?.classList.remove('drop-files');
   if (state.route.tab !== 'files' || !e.dataTransfer?.files?.length) return;
   e.preventDefault();
-  uploadFiles([...e.dataTransfer.files]);
+  // The entries must be taken now: the drop data is gone after the first await.
+  const roots = [...e.dataTransfer.items].filter((i) => i.kind === 'file').map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  const files = [...e.dataTransfer.files];
+  if (roots.some((r) => r.isDirectory)) toast('Reading the folders…');
+  uploadFiles(await droppedEntries(roots, files));
 });
