@@ -178,22 +178,36 @@ export class Drive {
 
   // Same steps as the old backup container: copy snapshots, mirror Markdown, prune old snapshots.
   upload() {
-    if (this.uploading) return this.uploading;
+    // A run that has been going for over 45 minutes is stuck (each step stops after 10): don't wait on it.
+    if (this.uploading && Date.now() - this.uploadStartedAt < 45 * 60 * 1000) return this.uploading;
+    this.uploadStartedAt = Date.now();
+    const token = {};
+    this.uploadToken = token;
     this.uploading = (async () => {
+      // Let the assignment above finish first: an early return would otherwise clear the "uploading"
+      // mark before it is set, and the mark would then stay forever and block every later upload.
+      await null;
       try {
         if (!this.available || !this.connected()) return this.status();
-        if (!fs.existsSync(path.join(this.backupDir, 'db'))) return this.status();
+        if (!fs.existsSync(path.join(this.backupDir, 'db'))) {
+          const msg = 'No backup on the server yet. Tap ⋯ → Back up now.';
+          this.writeStatus({ lastError: msg, lastErrorAt: new Date().toISOString() });
+          this.log(`Google Drive upload skipped: ${msg}`);
+          return this.status();
+        }
         const dest = `${this.remote}:${this.dest}`;
+        this.log(`Uploading to Google Drive: ${dest}`);
         const steps = [
           ['copy', path.join(this.backupDir, 'db'), `${dest}/db`, '--include', 'notes-*.sqlite'],
           ['sync', path.join(this.backupDir, 'markdown'), `${dest}/markdown`],
           ['copyto', path.join(this.backupDir, 'last-backup.json'), `${dest}/last-backup.json`],
           ['delete', `${dest}/db`, '--min-age', `${this.keepDays}d`, '--include', 'notes-*.sqlite'],
         ];
+        const names = { copy: 'snapshots', sync: 'Markdown copy', copyto: 'backup info', delete: 'removing old snapshots' };
         for (const args of steps) {
           if (args[0] !== 'delete' && !fs.existsSync(args[1])) continue;
-          const r = await run(args);
-          if (r.code !== 0) throw new Error(lastLines(r.out));
+          const r = await run([...args, '--contimeout', '30s', '--timeout', '2m', '--retries', '2'], { timeout: 10 * 60 * 1000 });
+          if (r.code !== 0) throw new Error(`${names[args[0]]}: ${r.code === null ? 'took over 10 minutes, stopped' : lastLines(r.out)}`);
         }
         this.writeStatus({ lastUpload: new Date().toISOString(), lastError: null });
         this.log('Upload to Google Drive finished');
@@ -201,7 +215,7 @@ export class Drive {
         this.writeStatus({ lastError: err.message, lastErrorAt: new Date().toISOString() });
         this.log(`Upload to Google Drive failed: ${err.message}`);
       } finally {
-        this.uploading = null;
+        if (this.uploadToken === token) this.uploading = null;
       }
       return this.status();
     })();
