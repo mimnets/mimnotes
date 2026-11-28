@@ -2,12 +2,20 @@
 import { DatabaseSync } from 'node:sqlite';
 
 // secret and vault items hold only encrypted text made in the browser; the server cannot read them.
-export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault']);
+// folder items hold folders (and folders inside folders). note, link and folder items can sit in a folder
+// (parent = folder id); a note can also sit under another note (a sub-note). Secrets keep their folder inside
+// their encrypted data, so the server never learns where a secret is filed.
+// reminder items: title = what, body = note, day = first date, meta = { time, repeat, email, done }.
+export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault', 'folder', 'reminder']);
+const REPEATS = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly']);
+const NESTED = new Set(['note', 'link', 'folder']);
 const ENCRYPTED = new Set(['secret', 'vault']);
 const LIMITS = { title: 500, body: 2_000_000, url: 2048 };
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export class ValidationError extends Error {}
+
+const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export function openDb(file) {
   const db = new DatabaseSync(file);
@@ -38,11 +46,15 @@ export function openDb(file) {
     );
 
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    -- Reminder emails already sent, one row per reminder and time it went off.
+    CREATE TABLE IF NOT EXISTS reminder_sent (id TEXT NOT NULL, occurrence TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY (id, occurrence));
     INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', '0');
   `);
   // v2: link previews (title, description, image, site) stored as JSON.
   const cols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!cols.includes('meta')) db.exec("ALTER TABLE items ADD COLUMN meta TEXT NOT NULL DEFAULT ''");
+  // v3: folders and sub-notes.
+  if (!cols.includes('parent')) db.exec("ALTER TABLE items ADD COLUMN parent TEXT NOT NULL DEFAULT ''");
   return new Store(db);
 }
 
@@ -55,6 +67,7 @@ function toClient(row) {
     body: row.body,
     url: row.url,
     day: row.day,
+    parent: row.parent || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     version: row.version,
@@ -77,7 +90,24 @@ function cleanMeta(m) {
     if (typeof m[k] === 'string' && m[k].trim()) out[k] = m[k].trim().slice(0, max);
   }
   if (out.image && !/^https?:\/\//i.test(out.image)) delete out.image;
+  // Tags: short lowercase words chosen by the user, at most 20.
+  if (Array.isArray(m.tags)) {
+    const tags = [...new Set(m.tags
+      .filter((t) => typeof t === 'string')
+      .map((t) => t.trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-').slice(0, 40))
+      .filter(Boolean))].slice(0, 20);
+    if (tags.length) out.tags = tags;
+  }
   return Object.keys(out).length ? JSON.stringify(out) : '';
+}
+
+function cleanReminder(m) {
+  const out = {};
+  out.time = typeof m?.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(m.time) ? m.time : '09:00';
+  out.repeat = REPEATS.has(m?.repeat) ? m.repeat : 'none';
+  out.email = m?.email === true;
+  out.done = m?.done === true;
+  return JSON.stringify(out);
 }
 
 function str(v, name) {
@@ -96,14 +126,17 @@ function validate(input) {
     body: str(input.body, 'body'),
     url: str(input.url, 'url'),
     day: typeof input.day === 'string' ? input.day : '',
-    meta: input.type === 'link' ? cleanMeta(input.meta) : '',
+    meta: input.type === 'link' ? cleanMeta(input.meta) : input.type === 'reminder' ? cleanReminder(input.meta) : '',
+    parent: NESTED.has(input.type) && typeof input.parent === 'string' ? input.parent : '',
   };
+  if (item.parent && !ID_RE.test(item.parent)) throw new ValidationError('Bad folder');
   if (ENCRYPTED.has(item.type)) {
     if (!item.body.startsWith('{')) throw new ValidationError('Encrypted items must contain encrypted data');
-    return { ...item, title: '', url: '', day: '' };
+    return { ...item, title: '', url: '', day: '', parent: '' };
   }
-  if (item.type === 'journal' && !DAY_RE.test(item.day)) throw new ValidationError('Journal entry needs a date');
-  if (item.type !== 'journal') item.day = '';
+  if ((item.type === 'journal' || item.type === 'reminder') && !DAY_RE.test(item.day)) throw new ValidationError('A date is needed');
+  if (item.type !== 'journal' && item.type !== 'reminder') item.day = '';
+  if (item.type === 'folder') item.body = '';
   if (item.type === 'link') {
     let u;
     try { u = new URL(item.url); } catch { throw new ValidationError('Link needs a valid URL'); }
@@ -114,8 +147,6 @@ function validate(input) {
   return item;
 }
 
-const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
-
 class Store {
   constructor(db) {
     this.db = db;
@@ -123,15 +154,18 @@ class Store {
       get: db.prepare('SELECT * FROM items WHERE id = ?'),
       nextSeq: db.prepare("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'seq' RETURNING CAST(value AS INTEGER) AS seq"),
       curSeq: db.prepare("SELECT CAST(value AS INTEGER) AS seq FROM meta WHERE key = 'seq'"),
-      insert: db.prepare(`INSERT INTO items (id, type, title, body, url, day, meta, created_at, updated_at, version, deleted, seq)
-                          VALUES (:id, :type, :title, :body, :url, :day, :meta, :created_at, :updated_at, :version, 0, :seq)`),
-      update: db.prepare(`UPDATE items SET type = :type, title = :title, body = :body, url = :url, day = :day, meta = :meta,
+      insert: db.prepare(`INSERT INTO items (id, type, title, body, url, day, meta, parent, created_at, updated_at, version, deleted, seq)
+                          VALUES (:id, :type, :title, :body, :url, :day, :meta, :parent, :created_at, :updated_at, :version, 0, :seq)`),
+      update: db.prepare(`UPDATE items SET type = :type, title = :title, body = :body, url = :url, day = :day, meta = :meta, parent = :parent,
                           updated_at = :updated_at, version = :version, deleted = 0, seq = :seq WHERE id = :id`),
-      tombstone: db.prepare(`UPDATE items SET title = '', body = '', url = '', meta = '', deleted = 1,
+      tombstone: db.prepare(`UPDATE items SET title = '', body = '', url = '', meta = '', parent = '', deleted = 1,
                              updated_at = :updated_at, version = :version, seq = :seq WHERE id = :id`),
       changes: db.prepare('SELECT * FROM items WHERE seq > ? ORDER BY seq LIMIT ?'),
       live: db.prepare('SELECT * FROM items WHERE deleted = 0 ORDER BY type, created_at'),
       counts: db.prepare('SELECT type, COUNT(*) AS n FROM items WHERE deleted = 0 GROUP BY type'),
+      sentGet: db.prepare('SELECT 1 FROM reminder_sent WHERE id = ? AND occurrence = ?'),
+      sentAdd: db.prepare('INSERT OR IGNORE INTO reminder_sent (id, occurrence, sent_at) VALUES (?, ?, ?)'),
+      sentPrune: db.prepare('DELETE FROM reminder_sent WHERE sent_at < ?'),
       sessionAdd: db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)'),
       sessionGet: db.prepare('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?'),
       sessionDel: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
@@ -159,6 +193,7 @@ class Store {
   put(id, input, baseVersion) {
     if (!ID_RE.test(id)) throw new ValidationError('Bad id');
     const item = validate(input);
+    if (item.parent === id) throw new ValidationError('An item cannot be inside itself');
     return this.transaction(() => {
       const existing = this.q.get.get(id);
       const now = Date.now();
@@ -205,9 +240,18 @@ class Store {
   }
 
   counts() {
-    const out = { note: 0, journal: 0, link: 0 };
+    const out = { note: 0, journal: 0, link: 0, folder: 0 };
     for (const r of this.q.counts.all()) out[r.type] = r.n;
     return out;
+  }
+
+  wasSent(id, occurrence) {
+    return !!this.q.sentGet.get(id, occurrence);
+  }
+
+  markSent(id, occurrence) {
+    this.q.sentAdd.run(id, occurrence, Date.now());
+    this.q.sentPrune.run(Date.now() - 400 * 24 * 3600 * 1000);
   }
 
   addSession(hash, ttlMs) {

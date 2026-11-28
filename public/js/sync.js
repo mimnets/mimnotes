@@ -24,10 +24,21 @@ async function call(method, url, body) {
 
 export const api = {
   login: (password) => call('POST', '/api/login', { password }),
+  setupStatus: () => call('GET', '/api/setup'),
+  setup: (password) => call('POST', '/api/setup', { password }),
   logout: () => call('POST', '/api/logout'),
   me: () => call('GET', '/api/me'),
   backup: () => call('POST', '/api/backup'),
   preview: (url) => call('GET', `/api/preview?url=${encodeURIComponent(url)}`),
+  email: () => call('GET', '/api/email'),
+  emailSave: (body) => call('POST', '/api/email', body),
+  emailTest: () => call('POST', '/api/email/test'),
+  drive: () => call('GET', '/api/drive'),
+  driveConnect: () => call('POST', '/api/drive/connect'),
+  driveFinish: (url) => call('POST', '/api/drive/finish', { url }),
+  driveCancel: () => call('POST', '/api/drive/cancel'),
+  driveUpload: () => call('POST', '/api/drive/upload'),
+  driveDisconnect: () => call('POST', '/api/drive/disconnect'),
 };
 
 const newId = () => crypto.randomUUID().replace(/-/g, '');
@@ -78,7 +89,7 @@ export class Sync extends EventTarget {
     const prev = this.items.get(id);
     const now = Date.now();
     const item = {
-      ...(prev || { createdAt: now, version: 0, title: '', body: '', url: '', day: '' }),
+      ...(prev || { createdAt: now, version: 0, title: '', body: '', url: '', day: '', parent: '' }),
       ...fields,
       id,
       updatedAt: now,
@@ -189,6 +200,15 @@ export class Sync extends EventTarget {
     if (p.item.type === 'vault') {
       this.emit('notice', { message: 'Secrets were already set up on another device. Unlock with that passphrase.' });
       this.emit('vault-replaced');
+      return;
+    }
+    if (p.item.type === 'reminder') {
+      this.emit('notice', { message: `Reminder "${serverItem.title || p.item.title}" was changed on another device. That version was kept.` });
+      return;
+    }
+    if (p.item.type === 'folder') {
+      // Folders: the other device's name wins; items inside are not affected.
+      if (serverItem.deleted) this.emit('notice', { message: `Folder "${p.item.title}" was deleted on another device. Its contents moved up a level.` });
       return;
     }
     if (serverItem.deleted || serverItem.body !== p.item.body || serverItem.title !== p.item.title || serverItem.url !== p.item.url) {

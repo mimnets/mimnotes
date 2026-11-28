@@ -24,35 +24,107 @@ function uniqueName(used, base) {
   return name;
 }
 
-// Updates the folder in place: writes changed files, removes files of deleted notes.
+// Folder path of an item: its folders (and parent notes, for sub-notes), outermost first.
+// Missing parents and loops (possible after moves on two offline devices) fall back to the top level.
+function makePathOf(byId) {
+  const cache = new Map();
+  return (it) => {
+    if (cache.has(it.id)) return cache.get(it.id);
+    const parts = [];
+    const seen = new Set([it.id]);
+    let cur = byId.get(it.parent);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur);
+      cur = byId.get(cur.parent);
+    }
+    if (cur) parts.length = 0; // loop: treat as top level
+    cache.set(it.id, parts);
+    return parts;
+  };
+}
+
+function listFiles(dir, rel) {
+  let out = [];
+  let entries = [];
+  try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const r = path.join(rel, e.name);
+    if (e.isDirectory()) out = out.concat(listFiles(dir, r), [{ dir: true, rel: r }]);
+    else out.push({ dir: false, rel: r });
+  }
+  return out;
+}
+
+// Updates the folder in place: writes changed files, removes files of deleted or moved notes.
+// Notes keep their folders (Notes/Docker/Setup.md); sub-notes go in a folder named after their note.
 function writeMarkdown(store, dir) {
   const wanted = new Map(); // relative path -> content
-  const usedNotes = new Set();
+  const dirs = new Set(['Notes', 'Journal']);
+  const usedIn = new Map(); // directory -> names taken
   const usedDays = new Set();
   const links = [];
-  for (const it of store.liveItems()) {
-    if (it.type === 'note') {
-      wanted.set(path.join('Notes', `${uniqueName(usedNotes, safeName(it.title, 'Untitled'))}.md`), it.body);
-    } else if (it.type === 'journal') {
-      wanted.set(path.join('Journal', `${uniqueName(usedDays, it.day)}.md`), it.body);
-    } else if (it.type === 'link') {
-      links.push(it);
-    }
+  const items = store.liveItems();
+  const byId = new Map(items.filter((i) => i.type === 'note' || i.type === 'folder').map((i) => [i.id, i]));
+  const pathOf = makePathOf(byId);
+  const dirName = new Map(); // folder or note id -> directory holding its contents
+  const take = (d, base) => {
+    if (!usedIn.has(d)) usedIn.set(d, new Set());
+    return uniqueName(usedIn.get(d), base);
+  };
+  const dirOf = (node) => {
+    if (dirName.has(node.id)) return dirName.get(node.id);
+    const parents = pathOf(node);
+    const parentDir = parents.length ? dirOf(parents[parents.length - 1]) : 'Notes';
+    const base = safeName(node.title, 'Untitled');
+    // A note's sub-notes go in a folder with the note's name, next to it (like Obsidian's folder notes).
+    const d = path.join(parentDir, node.type === 'folder' ? take(parentDir, base) : base);
+    dirName.set(node.id, d);
+    return d;
+  };
+  // Outermost first, oldest first, so names stay the same from night to night.
+  const sorted = [...byId.values()].sort((a, b) => pathOf(a).length - pathOf(b).length || a.createdAt - b.createdAt);
+  for (const it of sorted) if (it.type === 'folder') dirs.add(dirOf(it));
+  let notes = 0;
+  for (const it of sorted) {
+    if (it.type !== 'note') continue;
+    const parents = pathOf(it);
+    const d = parents.length ? dirOf(parents[parents.length - 1]) : 'Notes';
+    dirs.add(d);
+    wanted.set(path.join(d, `${take(d, safeName(it.title, 'Untitled'))}.md`), it.body);
+    notes++;
   }
-  const lines = links
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .map((l) => {
-      const title = (l.title || l.url).replace(/[[\]]/g, '');
-      const note = l.body ? ` — ${l.body.replace(/\s+/g, ' ')}` : '';
-      return `- [${title}](${l.url})${note} · ${localDay(new Date(l.createdAt))}`;
-    });
-  wanted.set('Links.md', `# Links\n\n${lines.join('\n')}\n`);
+  for (const it of items) {
+    if (it.type === 'journal') wanted.set(path.join('Journal', `${uniqueName(usedDays, it.day)}.md`), it.body);
+    else if (it.type === 'link') links.push(it);
+  }
 
+  // Links.md: unfiled links first, then a section per folder.
+  const line = (l) => {
+    const title = (l.title || l.url).replace(/[[\]]/g, '');
+    const note = l.body ? ` — ${l.body.replace(/\s+/g, ' ')}` : '';
+    const tags = l.meta?.tags?.length ? ` ${l.meta.tags.map((t) => `#${t}`).join(' ')}` : '';
+    return `- [${title}](${l.url})${note}${tags} · ${localDay(new Date(l.createdAt))}`;
+  };
+  const groups = new Map();
+  for (const l of links.sort((a, b) => b.createdAt - a.createdAt)) {
+    const f = byId.get(l.parent);
+    const label = f && f.type === 'folder' ? [...pathOf(f), f].map((p) => p.title || 'Untitled').join(' / ') : '';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(line(l));
+  }
+  const sections = [...groups.entries()]
+    .sort((a, b) => (a[0] === '' ? -1 : b[0] === '' ? 1 : a[0].localeCompare(b[0])))
+    .map(([label, ls]) => (label ? `## ${label}\n\n${ls.join('\n')}` : ls.join('\n')));
+  wanted.set('Links.md', `# Links\n\n${sections.join('\n\n')}\n`);
+
+  for (const d of dirs) fs.mkdirSync(path.join(dir, d), { recursive: true });
   for (const sub of ['Notes', 'Journal']) {
-    const d = path.join(dir, sub);
-    fs.mkdirSync(d, { recursive: true });
-    for (const f of fs.readdirSync(d)) {
-      if (!wanted.has(path.join(sub, f))) fs.rmSync(path.join(d, f), { recursive: true, force: true });
+    for (const f of listFiles(dir, sub)) {
+      if (!f.dir && !wanted.has(f.rel)) fs.rmSync(path.join(dir, f.rel), { force: true });
+      else if (f.dir && !dirs.has(f.rel)) {
+        try { fs.rmdirSync(path.join(dir, f.rel)); } catch { /* still has files */ }
+      }
     }
   }
   for (const [rel, content] of wanted) {
@@ -61,7 +133,7 @@ function writeMarkdown(store, dir) {
     try { same = fs.readFileSync(file, 'utf8') === content; } catch { /* new file */ }
     if (!same) fs.writeFileSync(file, content);
   }
-  return { notes: usedNotes.size, journal: usedDays.size, links: links.length };
+  return { notes, journal: usedDays.size, links: links.length };
 }
 
 export class Backup {

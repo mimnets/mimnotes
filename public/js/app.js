@@ -2,6 +2,9 @@ import { Sync, AuthError, api } from './sync.js';
 import { renderMarkdown, youtubeId, youtubePlayer, linkCard } from './render.js';
 import { VAULT_ID, createVault, unlockVault, encrypt, decrypt, generatePassphrase } from './vault.js';
 import { parseFiles } from './import.js';
+import { suggestTags, cleanTag } from './tags.js';
+import { REPEATS, nextOccurrence, lastOccurrence } from './remind.js';
+import { isBangla, toggleBangla, onBanglaChange } from './bangla.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const sync = new Sync();
@@ -11,6 +14,9 @@ const state = {
   route: { tab: 'notes', id: null },
   query: { notes: '', journal: '', links: '', secrets: '' },
   linkFilter: 'all',
+  linkFolder: 'all', // 'all', '' (not in a folder) or a folder id
+  linkTag: '', // show only links with this tag
+  notesView: localStorage.getItem('mimnotes.notesView') === 'recent' ? 'recent' : 'tree',
   editor: null, // { id, type, day, draft, dirty, mode }
   fullWindow: localStorage.getItem('mimnotes.fullWindow') === '1',
 };
@@ -20,6 +26,7 @@ const state = {
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
+    if (k === 'spellcheck' && typeof v === 'boolean') { node.spellcheck = v; continue; } // false must be kept
     if (v === undefined || v === null || v === false) continue;
     if (k === 'class') node.className = v;
     else if (k === 'text') node.textContent = v;
@@ -77,6 +84,299 @@ function snippet(md, len = 110) {
 
 const noteTitle = (n) => n.title?.trim() || 'Untitled';
 const matches = (q, ...fields) => !q || fields.some((f) => (f || '').toLowerCase().includes(q));
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// Inline style attributes are blocked by the Content-Security-Policy; setting them from script is allowed.
+function withStyle(node, props) {
+  for (const [k, v] of Object.entries(props)) node.style.setProperty(k, v);
+  return node;
+}
+
+// ---------- folders & sub-notes ----------
+// One folder tree holds notes, links and secrets. Folders can hold folders, and a note can hold sub-notes.
+// A secret's folder is kept inside its encrypted data. Items whose folder is gone (deleted on another device)
+// or that point at each other in a loop are shown at the top level.
+
+const byTitle = (a, b) => noteTitle(a).localeCompare(noteTitle(b), undefined, { numeric: true, sensitivity: 'base' });
+
+function rawParent(item) {
+  if (item.type === 'secret') return vault.plain.get(item.id)?.data?.folder || '';
+  return item.parent || '';
+}
+
+// Only folders hold folders, links and secrets; notes hold folders' notes and sub-notes.
+const validParent = (child, p) => !!p && (p.type === 'folder' || (p.type === 'note' && child.type === 'note'));
+
+// The folders (and parent notes) above an item, outermost first. [] means top level.
+function ancestors(item) {
+  const out = [];
+  const seen = new Set([item.id]);
+  let child = item;
+  let cur = sync.get(rawParent(item));
+  while (cur && validParent(child, cur)) {
+    if (seen.has(cur.id)) return [];
+    seen.add(cur.id);
+    out.unshift(cur);
+    child = cur;
+    cur = sync.get(cur.parent);
+  }
+  return out;
+}
+
+const parentId = (item) => ancestors(item).at(-1)?.id || '';
+const pathLabel = (item) => ancestors(item).map(noteTitle).join(' / ');
+// fid '' = not in a folder; otherwise the folder or any folder inside it.
+const inFolder = (item, fid) => (fid === '' ? parentId(item) === '' : ancestors(item).some((a) => a.id === fid));
+
+function buildTree() {
+  const kids = new Map();
+  const empty = () => ({ folders: [], notes: [], links: 0, secrets: 0 });
+  const slot = (id) => kids.get(id) || kids.set(id, empty()).get(id);
+  for (const f of sync.list('folder')) slot(parentId(f)).folders.push(f);
+  for (const n of sync.list('note')) slot(parentId(n)).notes.push(n);
+  for (const l of sync.list('link')) slot(parentId(l)).links++;
+  if (vault.key) for (const s of sync.list('secret')) if (vault.plain.get(s.id)?.data) slot(parentId(s)).secrets++;
+  for (const k of kids.values()) {
+    k.folders.sort(byTitle);
+    k.notes.sort(byTitle);
+  }
+  const get = (id) => kids.get(id) || empty();
+  const count = (id) => {
+    const k = get(id);
+    return k.notes.length + k.links + k.secrets + k.folders.reduce((n, f) => n + count(f.id), 0)
+      + k.notes.reduce((n, x) => n + count(x.id), 0);
+  };
+  return { get, count };
+}
+
+let openSet;
+try { openSet = new Set(JSON.parse(localStorage.getItem('mimnotes.open') || '[]')); } catch { openSet = new Set(); }
+function setOpen(id, on) {
+  if (on) openSet.add(id);
+  else openSet.delete(id);
+  localStorage.setItem('mimnotes.open', JSON.stringify([...openSet].filter((x) => sync.get(x))));
+}
+
+// <option>s for a folder picker, indented to show the tree.
+function folderOptions(selected, { all = false } = {}) {
+  const tree = buildTree();
+  const opts = [];
+  if (all) opts.push(el('option', { value: 'all', text: 'All folders', selected: selected === 'all' }));
+  opts.push(el('option', { value: '', text: all ? 'Not in a folder' : 'No folder', selected: selected === '' }));
+  const walk = (pid, depth) => {
+    for (const f of tree.get(pid).folders) {
+      opts.push(el('option', { value: f.id, text: `${'   '.repeat(depth)}${noteTitle(f)}`, selected: selected === f.id }));
+      walk(f.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  return opts;
+}
+
+// A folder filter that points at a deleted folder goes back to "All".
+const liveFilter = (v) => (v === 'all' || v === '' || sync.get(v)?.type === 'folder' ? v : 'all');
+
+function askName(title, value = '', yesLabel = 'Save') {
+  const d = $('#nameDialog');
+  $('#nameTitle').textContent = title;
+  $('#nameInput').value = value;
+  $('#nameYes').textContent = yesLabel;
+  d.returnValue = '';
+  d.showModal();
+  $('#nameInput').select();
+  return new Promise((resolve) => d.addEventListener('close', () => {
+    const v = $('#nameInput').value.trim().slice(0, 300);
+    resolve(d.returnValue === 'yes' && v ? v : null);
+  }, { once: true }));
+}
+
+// Enter in a dialog's text box would press its first button (Cancel): handle it here instead.
+$('#nameInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  $('#nameDialog').close('yes');
+});
+$('#moveFilter').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (!e.target.value.trim()) return;
+  const opts = [...document.querySelectorAll('#moveList .move-opt')];
+  (opts[1] || opts[0])?.click(); // first match (the top level is always listed first)
+});
+
+async function newFolder(parent = '') {
+  const name = await askName(parent ? `New folder in "${noteTitle(sync.get(parent))}"` : 'New folder', '', 'Create');
+  if (!name) return null;
+  const f = await sync.save({ type: 'folder', title: name, parent });
+  if (parent) setOpen(parent, true);
+  setOpen(f.id, true);
+  toast('Folder created');
+  return f;
+}
+
+async function renameFolder(id) {
+  const f = sync.get(id);
+  if (!f) return;
+  const name = await askName('Rename folder', f.title, 'Rename');
+  if (!name || name === f.title) return;
+  await sync.save({ id, type: 'folder', title: name });
+  render();
+}
+
+// Where can an item go? Folders (never into itself), and for notes also other notes, as a sub-note.
+function pickDestination(item) {
+  const d = $('#moveDialog');
+  const filter = $('#moveFilter');
+  const list = $('#moveList');
+  const here = parentId(item);
+  const isFolder = item.type === 'folder';
+  const blocked = (x) => x.id === item.id || ancestors(x).some((a) => a.id === item.id);
+  let chosen = null;
+  $('#moveTitle').textContent = `Move "${item.type === 'secret' ? vault.plain.get(item.id)?.data?.name || 'secret' : item.type === 'link' ? item.title || item.url : noteTitle(item)}" to…`;
+  const option = (id, label, sub, ic, depth = 0) =>
+    withStyle(el('button', {
+      class: `move-opt${id === here ? ' current' : ''}`,
+      type: 'button',
+      onclick: () => { chosen = id; d.close('pick'); },
+    }, icon(ic), el('span', { class: 'move-name', text: label }), sub ? el('span', { class: 'move-sub', text: sub }) : null,
+    id === here ? el('span', { class: 'move-sub', text: 'here now' }) : null), { '--depth': depth });
+
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const out = [option('', 'Top level', '', 'home')];
+    if (!q) {
+      const tree = buildTree();
+      const walk = (pid, depth) => {
+        for (const f of tree.get(pid).folders) {
+          if (blocked(f)) continue;
+          out.push(option(f.id, noteTitle(f), '', 'folder', depth));
+          walk(f.id, depth + 1);
+        }
+      };
+      walk('', 0);
+    } else {
+      for (const f of sync.list('folder').filter((f) => !blocked(f) && matches(q, f.title)).sort(byTitle)) {
+        out.push(option(f.id, noteTitle(f), pathLabel(f), 'folder'));
+      }
+      if (item.type === 'note') {
+        const notes = sync.list('note').filter((n) => !blocked(n) && matches(q, n.title)).sort(byTitle).slice(0, 40);
+        for (const n of notes) out.push(option(n.id, noteTitle(n), `sub-note${pathLabel(n) ? ` · ${pathLabel(n)}` : ''}`, 'note'));
+      }
+    }
+    if (out.length === 1 && !q && !isFolder) out.push(el('p', { class: 'muted small', text: 'No folders yet. Create one from the Notes list.' }));
+    list.replaceChildren(...out);
+  };
+  filter.value = '';
+  filter.placeholder = item.type === 'note' ? 'Find a folder, or a note to put it under' : 'Find a folder';
+  filter.oninput = draw;
+  draw();
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'pick' ? chosen : null), { once: true }));
+}
+
+async function moveItem(id) {
+  const item = sync.get(id);
+  if (!item) return;
+  const dest = await pickDestination(item);
+  if (dest === null || dest === parentId(item)) return;
+  if (item.type === 'secret') {
+    const p = vault.plain.get(id);
+    if (!vault.key || !p?.data) return toast('Unlock Secrets first.');
+    await sync.save({ id, type: 'secret', body: await encrypt(vault.key, { ...p.data, folder: dest }) });
+  } else {
+    await sync.save({ id, type: item.type, parent: dest });
+  }
+  if (dest) setOpen(dest, true);
+  for (const a of sync.get(dest) ? ancestors(sync.get(dest)) : []) setOpen(a.id, true);
+  const where = dest ? noteTitle(sync.get(dest)) : 'the top level';
+  toast(`Moved to ${where}`);
+  render();
+  renderEditorExtras();
+}
+
+async function deleteFolder(id) {
+  const f = sync.get(id);
+  if (!f) return;
+  const up = parentId(f);
+  const inside = [...sync.list('folder'), ...sync.list('note'), ...sync.list('link')].filter((i) => i.id !== id && parentId(i) === id);
+  const secrets = vault.key ? sync.list('secret').filter((s) => vault.plain.get(s.id)?.data && parentId(s) === id) : [];
+  const n = inside.length + secrets.length;
+  const where = up ? `"${noteTitle(sync.get(up))}"` : 'the top level';
+  const text = n
+    ? `The ${plural(n, 'item')} directly inside move to ${where}. Nothing inside is deleted.`
+    : 'The folder is empty.';
+  if (!(await confirmDialog(`Delete folder "${noteTitle(f)}"?`, text))) return;
+  for (const i of inside) await sync.save({ id: i.id, type: i.type, parent: up });
+  for (const s of secrets) {
+    await sync.save({ id: s.id, type: 'secret', body: await encrypt(vault.key, { ...vault.plain.get(s.id).data, folder: up }) });
+  }
+  await sync.remove(id);
+  setOpen(id, false);
+  if (state.linkFolder === id) state.linkFolder = 'all';
+  if (vault.folder === id) vault.folder = 'all';
+  toast('Folder deleted');
+  render();
+}
+
+// A small sheet of actions; resolves with the chosen action's value ('' when closed).
+function actionSheet(title, subtitle, actions) {
+  const d = $('#actionSheet');
+  $('#actionTitle').textContent = title;
+  $('#actionSub').textContent = subtitle;
+  $('#actionList').replaceChildren(...actions.map((a) =>
+    el('button', { class: `btn wide${a.danger ? ' danger-text' : ''}`, value: a.value }, icon(a.icon), a.label)));
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue), { once: true }));
+}
+
+const whereText = (item) => (pathLabel(item) ? `In ${pathLabel(item)}` : 'At the top level');
+
+async function noteMenu(id) {
+  const n = sync.get(id);
+  if (!n) return;
+  const act = await actionSheet(noteTitle(n), whereText(n), [
+    { value: 'edit', label: 'Edit', icon: 'edit' },
+    { value: 'sub', label: 'Add a sub-note', icon: 'plus' },
+    { value: 'move', label: 'Move…', icon: 'move' },
+    { value: 'delete', label: 'Delete', icon: 'trash', danger: true },
+  ]);
+  if (act === 'edit') openForEditing(id);
+  else if (act === 'sub') newNote('', id);
+  else if (act === 'move') moveItem(id);
+  else if (act === 'delete') deleteItem(id);
+}
+
+// Double-click (or "Edit") opens a note ready for typing.
+function openForEditing(id) {
+  if (state.editor?.id === id && $('.editor')) {
+    setMode('write');
+    $('#bodyInput').focus();
+    return;
+  }
+  state.openInEdit = id;
+  go('notes', id);
+}
+
+async function folderMenu(id) {
+  const f = sync.get(id);
+  if (!f) return;
+  const act = await actionSheet(noteTitle(f), whereText(f), [
+    { value: 'note', label: 'New note here', icon: 'plus' },
+    { value: 'folder', label: 'New folder inside', icon: 'folder-plus' },
+    { value: 'link', label: 'Add or see links here', icon: 'link' },
+    { value: 'rename', label: 'Rename', icon: 'edit' },
+    { value: 'move', label: 'Move…', icon: 'move' },
+    { value: 'delete', label: 'Delete folder', icon: 'trash', danger: true },
+  ]);
+  if (act === 'note') newNote('', id);
+  else if (act === 'folder') { if (await newFolder(id)) render(); }
+  else if (act === 'link') { state.linkFolder = id; go('links'); }
+  else if (act === 'rename') renameFolder(id);
+  else if (act === 'move') moveItem(id);
+  else if (act === 'delete') deleteFolder(id);
+}
 
 let toastTimer;
 function toast(message) {
@@ -175,29 +475,355 @@ function searchBox(tab, placeholder) {
   return el('label', { class: 'search', 'data-tab': tab }, icon('search'), input);
 }
 
-function renderNotesList() {
-  const q = state.query.notes.trim().toLowerCase();
-  const notes = sync
-    .list('note')
-    .filter((n) => matches(q, n.title, n.body))
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const items = notes.map((n) =>
-    el(
-      'a',
-      { class: `row-item${state.route.id === n.id ? ' active' : ''}`, href: `#/notes/${encodeURIComponent(n.id)}` },
-      el('span', { class: 'row-title', text: noteTitle(n) }),
-      el('span', { class: 'row-snippet', text: snippet(n.body) || 'No text yet' }),
-      el('span', { class: 'row-meta', text: ago(n.updatedAt) }),
-    ),
-  );
-  $('#listPane').replaceChildren(
-    listHeader('Notes', el('button', { class: 'btn primary small', type: 'button', onclick: newNote }, icon('plus'), 'New')),
-    searchBox('notes', 'Search notes'),
-    items.length
-      ? el('div', { class: 'rows' }, items)
-      : el('p', { class: 'empty', text: q ? 'No notes match your search.' : 'No notes yet. Tap New to write one.' }),
+function noteRowFlat(n) {
+  const where = pathLabel(n);
+  return el(
+    'a',
+    { class: `row-item${state.route.id === n.id ? ' active' : ''}`, href: `#/notes/${encodeURIComponent(n.id)}`, ondblclick: (e) => { e.preventDefault(); openForEditing(n.id); } },
+    el('span', { class: 'row-title', text: noteTitle(n) }),
+    el('span', { class: 'row-meta', text: ago(n.updatedAt) }),
+    where ? el('span', { class: 'row-path' }, icon('folder'), where) : null,
+    el('span', { class: 'row-snippet', text: snippet(n.body) || 'No text yet' }),
   );
 }
+
+// Folder tree: folders first, then notes, both A–Z. Notes with sub-notes open like folders.
+function treeRows(tree, pid, depth, out) {
+  const k = tree.get(pid);
+  const toggle = (id, open) => (e) => {
+    e.preventDefault();
+    setOpen(id, !open);
+    renderNotesList();
+  };
+  for (const f of k.folders) {
+    const open = openSet.has(f.id);
+    const sub = tree.get(f.id);
+    out.push(withStyle(el('div', { class: 'tree-row folder' },
+      el('button', { class: 'tree-main', type: 'button', 'aria-expanded': String(open), 'aria-label': `Folder ${noteTitle(f)}`, title: `${noteTitle(f)} · double-click to rename`, onclick: toggle(f.id, open), ondblclick: (e) => { e.preventDefault(); renameFolder(f.id); } },
+        el('span', { class: 'tree-chev' }, icon(open ? 'chev-down' : 'chev-right')),
+        icon(open ? 'folder-open' : 'folder'),
+        el('span', { class: 'tree-name', text: noteTitle(f) }),
+        el('span', { class: 'tree-count', text: String(tree.count(f.id) || '') }),
+      ),
+      el('button', { class: 'icon-btn tree-more', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${noteTitle(f)}`, onclick: () => folderMenu(f.id) }, icon('menu')),
+    ), { '--depth': depth }));
+    if (!open) continue;
+    const before = out.length;
+    treeRows(tree, f.id, depth + 1, out);
+    const extra = (href, ic, text, onclick) =>
+      withStyle(el('a', { class: 'tree-row extra', href, onclick }, el('span', { class: 'tree-chev' }), icon(ic), el('span', { class: 'tree-name', text })), { '--depth': depth + 1 });
+    if (sub.links) out.push(extra('#/links', 'link', plural(sub.links, 'link'), () => { state.linkFolder = f.id; }));
+    if (sub.secrets) out.push(extra('#/secrets', 'key', plural(sub.secrets, 'secret'), () => { vault.folder = f.id; }));
+    if (out.length === before) {
+      out.push(withStyle(el('div', { class: 'tree-row empty-row' },
+        el('span', { class: 'tree-chev' }),
+        el('button', { class: 'linkish', type: 'button', text: 'Empty · add a note', onclick: () => newNote('', f.id) })), { '--depth': depth + 1 }));
+    }
+  }
+  for (const n of k.notes) {
+    const open = openSet.has(n.id);
+    const hasKids = tree.get(n.id).notes.length > 0;
+    out.push(withStyle(el('div', { class: `tree-row note${state.route.id === n.id ? ' active' : ''}` },
+      hasKids
+        ? el('button', { class: 'tree-chev', type: 'button', 'aria-expanded': String(open), 'aria-label': `${open ? 'Hide' : 'Show'} sub-notes of ${noteTitle(n)}`, onclick: toggle(n.id, open) }, icon(open ? 'chev-down' : 'chev-right'))
+        : el('span', { class: 'tree-chev' }),
+      el('a', { class: 'tree-main', href: `#/notes/${encodeURIComponent(n.id)}`, 'aria-label': noteTitle(n), title: `${noteTitle(n)} · double-click to edit`, ondblclick: (e) => { e.preventDefault(); openForEditing(n.id); } },
+        icon('note'),
+        el('span', { class: 'tree-name', text: noteTitle(n) }),
+        hasKids ? el('span', { class: 'tree-count', text: String(tree.count(n.id)) }) : null,
+      ),
+      el('button', { class: 'icon-btn tree-more', type: 'button', title: 'Note options', 'aria-label': `Options for ${noteTitle(n)}`, onclick: () => noteMenu(n.id) }, icon('menu')),
+    ), { '--depth': depth }));
+    if (hasKids && open) treeRows(tree, n.id, depth + 1, out);
+  }
+}
+
+function renderNotesList() {
+  const q = state.query.notes.trim().toLowerCase();
+  // Show where the open note lives.
+  const current = state.route.id && sync.get(state.route.id);
+  if (current?.type === 'note') for (const a of ancestors(current)) openSet.add(a.id);
+
+  let content;
+  if (q) {
+    const folders = sync.list('folder').filter((f) => matches(q, f.title)).sort(byTitle);
+    const notes = sync.list('note').filter((n) => matches(q, n.title, n.body)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const rows = [
+      ...folders.map((f) => el('button', {
+        class: 'row-item folder-hit',
+        type: 'button',
+        onclick: () => {
+          for (const a of [...ancestors(f), f]) setOpen(a.id, true);
+          state.query.notes = '';
+          state.notesView = 'tree';
+          renderNotesList();
+        },
+      }, el('span', { class: 'row-title' }, icon('folder'), noteTitle(f)), pathLabel(f) ? el('span', { class: 'row-path', text: pathLabel(f) }) : null)),
+      ...notes.map(noteRowFlat),
+    ];
+    content = rows.length ? el('div', { class: 'rows' }, rows) : el('p', { class: 'empty', text: 'Nothing matches your search.' });
+  } else if (state.notesView === 'recent') {
+    const notes = sync.list('note').sort((a, b) => b.updatedAt - a.updatedAt);
+    content = notes.length ? el('div', { class: 'rows' }, notes.map(noteRowFlat)) : el('p', { class: 'empty', text: 'No notes yet. Tap New to write one.' });
+  } else {
+    const out = [];
+    treeRows(buildTree(), '', 0, out);
+    content = out.length
+      ? el('div', { class: 'tree', role: 'tree' }, out)
+      : el('p', { class: 'empty', text: 'No notes yet. Tap New to write one, or add a folder.' });
+  }
+
+  const views = el('div', { class: 'chips view-chips', role: 'group', 'aria-label': 'Show notes' },
+    [['tree', 'Folders'], ['recent', 'Recent']].map(([v, label]) => el('button', {
+      type: 'button',
+      class: `chip${state.notesView === v ? ' on' : ''}`,
+      'aria-pressed': String(state.notesView === v),
+      text: label,
+      onclick: () => {
+        state.notesView = v;
+        localStorage.setItem('mimnotes.notesView', v);
+        renderNotesList();
+      },
+    })),
+  );
+  $('#listPane').replaceChildren(
+    listHeader('Notes', el('div', { class: 'head-actions' },
+      el('button', { class: 'icon-btn', type: 'button', title: 'New folder', 'aria-label': 'New folder', onclick: async () => { if (await newFolder('')) renderNotesList(); } }, icon('folder-plus')),
+      el('button', { class: 'btn primary small', type: 'button', onclick: () => newNote() }, icon('plus'), 'New'),
+    )),
+    searchBox('notes', 'Search notes and folders'),
+    q ? null : views,
+    content,
+  );
+}
+
+// ---------- reminders ----------
+
+const remState = { showAll: false, email: null };
+
+function dayKey(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function whenText(d) {
+  const key = dayKey(d);
+  const tomorrow = dayKey(new Date(Date.now() + 86_400_000));
+  const label = key === today() ? 'Today' : key === tomorrow ? 'Tomorrow'
+    : d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  return `${label}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+}
+
+// Upcoming reminders, plus one-time reminders that went off and are not ticked off yet.
+function reminderList(q = '') {
+  const now = Date.now();
+  return sync.list('reminder')
+    .filter((r) => !r.meta?.done && matches(q, r.title, r.body))
+    .map((r) => {
+      const next = nextOccurrence(r, now);
+      const last = next ? null : lastOccurrence(r, now);
+      return { r, next, last };
+    })
+    .filter((x) => x.next || x.last)
+    .sort((a, b) => (a.last && !b.last ? -1 : b.last && !a.last ? 1 : (a.next || a.last) - (b.next || b.last)));
+}
+
+function reminderSection(q) {
+  const list = reminderList(q);
+  if (!list.length) return null;
+  const shown = remState.showAll ? list : list.slice(0, 4);
+  return el('section', { class: 'rem-section', 'aria-label': 'Reminders' },
+    el('h2', { class: 'group' }, 'Reminders'),
+    shown.map(({ r, next, last }) => {
+      const repeating = (r.meta?.repeat || 'none') !== 'none';
+      return el('div', { class: `rem-row${last ? ' past' : ''}` },
+        repeating
+          ? el('span', { class: 'rem-icon', title: REPEATS[r.meta.repeat] }, icon('repeat'))
+          : el('button', { class: 'rem-check', type: 'button', title: 'Mark as done', 'aria-label': `Mark "${r.title}" as done`, onclick: () => markReminderDone(r.id) }),
+        el('button', { class: 'rem-main', type: 'button', onclick: () => openReminder(r.id) },
+          el('span', { class: 'rem-title', text: r.title || 'Reminder' }),
+          el('span', { class: 'rem-time' },
+            last ? `Went off ${whenText(last)}` : whenText(next),
+            repeating ? ` · ${REPEATS[r.meta.repeat].replace('Every ', 'every ')}` : '',
+            r.meta?.email ? el('span', { class: 'rem-mail', title: 'Email too' }, icon('mail')) : null)),
+      );
+    }),
+    list.length > 4
+      ? el('button', { class: 'linkish', type: 'button', text: remState.showAll ? 'Show fewer' : `Show all ${list.length}`, onclick: () => { remState.showAll = !remState.showAll; renderJournalList(); } })
+      : null,
+  );
+}
+
+async function markReminderDone(id) {
+  const r = sync.get(id);
+  if (!r) return;
+  await sync.save({ id, type: 'reminder', meta: { ...r.meta, done: true } });
+  refreshList();
+  toast('Done');
+}
+
+async function loadEmailStatus() {
+  try {
+    remState.email = (await api.email()).data;
+  } catch { /* offline: keep what we knew */ }
+  return remState.email;
+}
+
+function nextHour() {
+  return `${pad((new Date().getHours() + 1) % 24)}:00`;
+}
+
+async function openReminder(id = null, day = today()) {
+  const r = id ? sync.get(id) : null;
+  const d = $('#reminderDialog');
+  $('#reminderHead').textContent = r ? 'Edit reminder' : 'New reminder';
+  $('#remTitle').value = r?.title || '';
+  $('#remDay').value = r?.day || day;
+  $('#remTime').value = r?.meta?.time || nextHour();
+  $('#remRepeat').replaceChildren(...Object.entries(REPEATS).map(([v, label]) => el('option', { value: v, text: label, selected: (r?.meta?.repeat || 'none') === v })));
+  $('#remNote').value = r?.body || '';
+  const email = remState.email || (await loadEmailStatus());
+  $('#remEmail').checked = r ? !!r.meta?.email : !!email?.ready;
+  const hint = $('#remEmailHint');
+  hint.hidden = !!email?.ready;
+  hint.textContent = 'Email is not set up yet: ⋯ → Email reminders. The reminder still alerts you in the app.';
+  const del = $('#remDelete');
+  del.hidden = !r;
+  del.onclick = async () => {
+    d.close('cancel');
+    if (!(await confirmDialog('Delete reminder?', `"${r.title}" will be deleted on all your devices.`))) return;
+    await sync.remove(r.id);
+    refreshList();
+    toast('Reminder deleted');
+  };
+  d.returnValue = '';
+  d.showModal();
+  $('#remTitle').focus();
+  const result = await new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue), { once: true }));
+  if (result !== 'save') return;
+  const title = $('#remTitle').value.trim();
+  if (!title || !$('#remDay').value) return toast('A reminder needs some text and a date.');
+  const saved = await sync.save({
+    ...(r ? { id: r.id } : {}),
+    type: 'reminder',
+    title: title.slice(0, 300),
+    body: $('#remNote').value.trim(),
+    day: $('#remDay').value,
+    meta: { time: $('#remTime').value || '09:00', repeat: $('#remRepeat').value, email: $('#remEmail').checked, done: false },
+  });
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  refreshList();
+  const next = nextOccurrence(saved);
+  toast(next ? `Reminder set for ${whenText(next)}` : 'Reminder saved (that time has passed)');
+}
+
+// Enter in the reminder form saves (instead of pressing its first button, Cancel).
+$('#reminderForm').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox') return;
+  e.preventDefault();
+  if (e.currentTarget.reportValidity()) $('#reminderDialog').close('save');
+});
+
+// Alerts on this device while the app is open (or alive in the background).
+let alerted;
+try { alerted = new Set(JSON.parse(localStorage.getItem('mimnotes.alerted') || '[]')); } catch { alerted = new Set(); }
+
+async function alertReminder(r, when) {
+  toast(`Reminder: ${r.title}`);
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { body: r.body || whenText(when), tag: `rem-${r.id}`, icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', renotify: true };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(r.title || 'Reminder', opts);
+    else new Notification(r.title || 'Reminder', opts);
+  } catch { /* the toast was shown */ }
+}
+
+function checkReminders() {
+  const now = Date.now();
+  let fired = false;
+  for (const r of sync.list('reminder')) {
+    if (r.meta?.done) continue;
+    const last = lastOccurrence(r, now);
+    if (!last || now - last > 15 * 60_000) continue; // only alert for the last 15 minutes
+    const key = `${r.id}@${last.getTime()}`;
+    if (alerted.has(key)) continue;
+    alerted.add(key);
+    fired = true;
+    alertReminder(r, last);
+  }
+  if (fired) {
+    localStorage.setItem('mimnotes.alerted', JSON.stringify([...alerted].slice(-300)));
+    if (state.route.tab === 'journal') renderJournalList();
+  }
+}
+setInterval(checkReminders, 20_000);
+
+// Email settings (Resend). The key is typed by you and only kept on your server.
+function showEmailInfo(e) {
+  $('#emailInfo').textContent = !e ? 'Server not reachable' : e.ready ? `On · to ${e.to}` : 'Not set up';
+  $('#emailBtn').textContent = e?.ready ? 'Change' : 'Set up';
+}
+
+$('#menuBtn').addEventListener('click', async () => showEmailInfo(await loadEmailStatus()));
+
+function emailMessage(ok, error) {
+  $('#emailOk').textContent = ok || '';
+  $('#emailOk').hidden = !ok;
+  $('#emailError').textContent = error || '';
+  $('#emailError').hidden = !error;
+}
+
+function fillEmail(e) {
+  $('#emailKey').value = '';
+  $('#emailKey').placeholder = e?.hasKey ? 'Saved. Paste a new key to replace it' : 're_…';
+  $('#emailKeyHint').hidden = !e?.hasKey;
+  $('#emailKeyHint').textContent = e?.hasKey ? `Saved key: ${e.keyHint}` : '';
+  $('#emailTo').value = e?.to || '';
+  $('#emailFrom').value = e?.from || '';
+}
+
+$('#emailBtn').addEventListener('click', async () => {
+  $('#menu').close();
+  emailMessage('', '');
+  fillEmail(remState.email);
+  $('#emailDialog').showModal();
+  fillEmail(await loadEmailStatus());
+});
+
+async function saveEmail() {
+  const body = { to: $('#emailTo').value, from: $('#emailFrom').value };
+  if ($('#emailKey').value.trim()) body.apiKey = $('#emailKey').value.trim();
+  const { data } = await api.emailSave(body);
+  remState.email = data;
+  fillEmail(data);
+  return data;
+}
+
+$('#emailSave').addEventListener('click', async () => {
+  try {
+    const e = await saveEmail();
+    emailMessage(e.ready ? 'Saved. Reminders with "Email me" will be emailed.' : 'Saved. Add the API key and an address to turn emails on.', '');
+  } catch (err) {
+    emailMessage('', err.message);
+  }
+});
+
+$('#emailTest').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    await saveEmail();
+    const { data } = await api.emailTest();
+    remState.email = data;
+    emailMessage(`Test email sent to ${data.to}. Check your inbox (and spam).`, '');
+  } catch (err) {
+    emailMessage('', err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send test email';
+  }
+});
 
 function renderJournalList() {
   const q = state.query.journal.trim().toLowerCase();
@@ -226,19 +852,23 @@ function renderJournalList() {
     onchange: (e) => e.target.value && openDay(e.target.value),
   });
   $('#listPane').replaceChildren(
-    listHeader('Journal', el('button', { class: 'btn primary small', type: 'button', onclick: () => openDay(today()) }, icon('plus'), 'Today')),
+    listHeader('Journal', el('div', { class: 'head-actions' },
+      el('button', { class: 'icon-btn', type: 'button', title: 'New reminder', 'aria-label': 'New reminder', onclick: () => openReminder(null, today()) }, icon('bell')),
+      el('button', { class: 'btn primary small', type: 'button', onclick: () => openDay(today()) }, icon('plus'), 'Today'))),
     el('div', { class: 'date-row' }, el('span', { class: 'muted small', text: 'Go to date' }), dateInput),
     searchBox('journal', 'Search journal'),
+    reminderSection(q),
     groups.length
       ? el('div', { class: 'rows' }, groups.map((g) => [el('h2', { class: 'group', text: g.label }), ...g.items]))
       : el('p', { class: 'empty', text: q ? 'No entries match your search.' : 'No journal entries yet. Tap Today to start.' }),
   );
 }
 
-function newNote(title = '') {
+function newNote(title = '', parent = '') {
   state.editor = null;
   const id = newId();
-  state.pendingNew = { id, type: 'note', title: typeof title === 'string' ? title : '', body: '' };
+  state.pendingNew = { id, type: 'note', title: typeof title === 'string' ? title : '', body: '', parent: typeof parent === 'string' ? parent : '' };
+  if (state.pendingNew.parent) setOpen(state.pendingNew.parent, true);
   go('notes', id);
 }
 
@@ -276,8 +906,9 @@ function renderDetail() {
   // Keep the current editor if it is already showing this item (e.g. list refresh).
   if (state.editor?.id === id && detail.querySelector('.editor')) return;
 
-  const startMode = !item.body?.trim() ? 'write' : 'read';
-  state.editor = { id, type: item.type, day: item.day, draft: !!fresh, dirty: false, mode: startMode, saveTimer: null };
+  const startMode = !item.body?.trim() || state.openInEdit === id ? 'write' : 'read';
+  state.openInEdit = null;
+  state.editor = { id, type: item.type, day: item.day, parent: item.parent || '', draft: !!fresh, dirty: false, mode: startMode, saveTimer: null };
 
   const isJournal = item.type === 'journal';
   const titleNode = isJournal
@@ -317,19 +948,28 @@ function renderDetail() {
         el('a', { class: 'icon-btn back', href: `#/${isJournal ? 'journal' : 'notes'}`, 'aria-label': 'Back to list' }, icon('back')),
         status,
         el('div', { class: 'tools write-only' },
+          el('button', { class: 'icon-btn lang-btn', type: 'button', 'data-lang': '', onclick: switchBangla }),
           tool('heading', 'Heading', () => insertAtLineStart('## ')),
           tool('task', 'To-do item', () => insertAtLineStart('- [ ] ')),
           tool('link', 'Insert link', insertLink),
         ),
+        isJournal ? tool('bell', 'Add a reminder for this day', () => openReminder(null, item.day)) : null,
+        isJournal ? null : tool('subnote', 'Add a sub-note', () => { flushEditor(); newNote('', id); }),
+        isJournal ? null : tool('move', 'Move to a folder', () => { flushEditor(); moveItem(id); }),
         modeBtn,
         el('button', { class: 'icon-btn list-btn', type: 'button', id: 'listBtn', onclick: toggleList }),
         el('button', { class: 'icon-btn', type: 'button', id: 'fullBtn', onclick: toggleFullWindow }),
         tool('trash', 'Delete', () => deleteItem(id)),
       ),
-      el('div', { class: 'editor-body' }, titleNode, body, preview),
+      el('div', { class: 'editor-body' },
+        isJournal ? null : el('div', { class: 'crumbs', id: 'crumbs' }),
+        titleNode, body, preview,
+        isJournal ? null : el('div', { class: 'subnotes', id: 'subnotes' })),
     ),
   );
   setMode(startMode);
+  renderEditorExtras();
+  showBangla();
   applyFullWindow();
   applyLayout();
   if (startMode === 'write') (isJournal || item.title ? body : titleNode).focus();
@@ -409,6 +1049,7 @@ function flushEditor() {
   ed.dirty = false;
   const fields = { id: ed.id, type: ed.type, title, body };
   if (ed.type === 'journal') fields.day = ed.day;
+  if (ed.draft && ed.type === 'note') fields.parent = ed.parent || '';
   const wasDraft = ed.draft;
   ed.draft = false;
   if (wasDraft) state.pendingNew = null;
@@ -422,6 +1063,37 @@ function flushEditor() {
 function refreshList() {
   if (state.route.tab === 'notes') renderNotesList();
   else if (state.route.tab === 'journal') renderJournalList();
+  renderEditorExtras();
+}
+
+// Above the title: where the note lives (click to move). Below the text: its sub-notes.
+function renderEditorExtras() {
+  const ed = state.editor;
+  const crumbs = $('#crumbs');
+  if (!ed || ed.type !== 'note' || !crumbs) return;
+  const item = sync.get(ed.id) || (state.pendingNew?.id === ed.id ? state.pendingNew : { id: ed.id, type: 'note', parent: ed.parent });
+  const path = ancestors(item);
+  crumbs.replaceChildren(
+    icon(path.length ? 'folder' : 'home'),
+    ...(path.length
+      ? path.flatMap((a, i) => [
+          i ? el('span', { class: 'crumb-sep', text: '/' }) : null,
+          a.type === 'note'
+            ? el('a', { class: 'crumb', href: `#/notes/${encodeURIComponent(a.id)}`, text: noteTitle(a) })
+            : el('button', { class: 'crumb', type: 'button', text: noteTitle(a), onclick: () => { for (const x of [...ancestors(a), a]) setOpen(x.id, true); state.notesView = 'tree'; renderNotesList(); } }),
+        ]).filter(Boolean)
+      : [el('span', { class: 'crumb muted', text: 'Not in a folder' })]),
+    el('button', { class: 'crumb move', type: 'button', text: 'Move', onclick: () => { flushEditor(); moveItem(ed.id); } }),
+  );
+  const box = $('#subnotes');
+  const kids = sync.get(ed.id) ? sync.list('note').filter((n) => parentId(n) === ed.id).sort(byTitle) : [];
+  box.replaceChildren(
+    ...(kids.length
+      ? [el('h2', { class: 'group', text: `Sub-notes · ${kids.length}` }),
+         ...kids.map((n) => el('a', { class: 'subnote', href: `#/notes/${encodeURIComponent(n.id)}` }, icon('note'), el('span', { text: noteTitle(n) }), el('span', { class: 'muted small', text: snippet(n.body, 80) })))]
+      : []),
+    sync.get(ed.id) ? el('button', { class: 'btn small', type: 'button', onclick: () => { flushEditor(); newNote('', ed.id); } }, icon('plus'), 'Add a sub-note') : null,
+  );
 }
 
 function insertText(text, selectFrom, selectTo) {
@@ -500,14 +1172,19 @@ async function deleteItem(id) {
     return go(state.route.tab, null, true);
   }
   const name = item.type === 'journal' ? longDay(item.day) : `"${noteTitle(item)}"`;
-  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices. Older copies stay in your Google Drive backups.`))) return;
+  const kids = item.type === 'note' ? sync.list('note').filter((n) => parentId(n) === id) : [];
+  const up = item.type === 'note' ? parentId(item) : '';
+  const kidsText = kids.length ? ` Its ${plural(kids.length, 'sub-note')} will move up to ${up ? `"${noteTitle(sync.get(up))}"` : 'the top level'}.` : '';
+  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices.${kidsText} Older copies stay in your Google Drive backups.`))) return;
+  for (const k of kids) await sync.save({ id: k.id, type: 'note', parent: up });
   if (ed?.id === id) {
     clearTimeout(ed.saveTimer);
     state.editor = null;
   }
   await sync.remove(id);
   toast('Deleted');
-  go(item.type === 'journal' ? 'journal' : 'notes', null, true);
+  if (state.route.id === id) go(item.type === 'journal' ? 'journal' : 'notes', null, true);
+  else render();
 }
 
 // ---------- links ----------
@@ -554,8 +1231,115 @@ function richCard(url, title, meta, note, clickable = true) {
   return card;
 }
 
+// ---------- link tags ----------
+
+// [tag, count] for every tag in use, most used first.
+function tagCounts() {
+  const m = new Map();
+  for (const l of sync.list('link')) for (const t of l.meta?.tags || []) m.set(t, (m.get(t) || 0) + 1);
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+// Tag picker: chosen tags as chips (tap to remove), a box to type new ones (Enter or comma),
+// and suggestions made from the link to tap. context() returns { url, title, description, site }.
+function tagEditor(initial, context) {
+  const tags = [...initial];
+  const chosen = el('div', { class: 'tag-chosen' });
+  const input = el('input', { type: 'text', class: 'tag-input', placeholder: tags.length ? 'Add tag' : 'Tags: type and press Enter', 'aria-label': 'Add a tag', maxlength: 40, autocomplete: 'off', spellcheck: false });
+  const sugg = el('div', { class: 'tag-suggest' });
+  const add = (t) => {
+    const tag = cleanTag(t);
+    if (tag && !tags.includes(tag) && tags.length < 20) tags.push(tag);
+    draw();
+  };
+  const draw = () => {
+    const hadFocus = document.activeElement === input;
+    chosen.replaceChildren(...tags.map((t) => el('button', {
+      type: 'button', class: 'tag on', title: 'Remove tag', 'aria-label': `Remove tag ${t}`,
+      onclick: () => { tags.splice(tags.indexOf(t), 1); draw(); },
+    }, `#${t}`, el('span', { class: 'tag-x', 'aria-hidden': 'true', text: '×' }))), input);
+    input.placeholder = tags.length ? 'Add tag' : 'Tags: type and press Enter';
+    const known = tagCounts().map(([t]) => t);
+    const typed = cleanTag(input.value);
+    const list = typed
+      ? known.filter((t) => t.startsWith(typed) && !tags.includes(t)).slice(0, 8)
+      : suggestTags(context(), known).filter((t) => !tags.includes(t));
+    sugg.replaceChildren(...(list.length
+      ? [el('span', { class: 'muted small', text: typed ? 'Used before:' : 'Suggested:' }),
+         ...list.map((t) => el('button', { type: 'button', class: 'tag', onclick: () => { add(t); input.value = ''; draw(); } }, `+ ${t}`))]
+      : []));
+    if (hadFocus) input.focus();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault(); // never submit the form from here
+      if (input.value.trim()) { add(input.value); input.value = ''; draw(); }
+    } else if (e.key === 'Backspace' && !input.value && tags.length) {
+      tags.pop();
+      draw();
+    }
+  });
+  input.addEventListener('input', draw);
+  input.addEventListener('blur', () => { if (input.value.trim()) { add(input.value); input.value = ''; draw(); } });
+  draw();
+  return {
+    node: el('div', { class: 'tag-editor' }, chosen, sugg),
+    get: () => { if (input.value.trim()) { add(input.value); input.value = ''; } return [...tags]; },
+    refresh: draw,
+  };
+}
+
+function tagChips(l) {
+  const tags = l.meta?.tags || [];
+  if (!tags.length) return null;
+  return el('div', { class: 'link-tags' }, tags.map((t) => el('button', {
+    type: 'button', class: `tag${state.linkTag === t ? ' on' : ''}`, title: `Show links tagged ${t}`,
+    onclick: () => { state.linkTag = state.linkTag === t ? '' : t; renderLinks(); },
+  }, `#${t}`)));
+}
+
+const hasPreview = (l) => !!(l.meta && (l.meta.image || l.meta.description || l.meta.site));
+
+// Folder filter for Links and Secrets, with a shortcut to make a new folder.
+function folderFilter(value, onChange) {
+  const sel = el('select', { 'aria-label': 'Folder', onchange: (e) => onChange(e.target.value) }, folderOptions(value, { all: true }));
+  return el('div', { class: 'folder-filter' },
+    el('label', { class: 'folder-pick' }, icon('folder'), sel),
+    el('button', { class: 'icon-btn', type: 'button', title: 'New folder', 'aria-label': 'New folder', onclick: async () => {
+      const f = await newFolder(value === 'all' ? '' : value);
+      if (f) onChange(f.id);
+    } }, icon('folder-plus')));
+}
+
+const pathOrNone = (item) => {
+  const p = parentId(item) ? [...ancestors(item)].map(noteTitle).join(' / ') : '';
+  return p ? el('span', { class: 'item-path' }, ' · ', icon('folder'), p) : null;
+};
+
+// Tags in use, most used first: tap one to show only those links.
+function tagBar() {
+  const all = tagCounts();
+  if (!all.length) return null;
+  return el('div', { class: 'tag-bar', role: 'group', 'aria-label': 'Filter by tag' },
+    icon('tag'),
+    el('button', { type: 'button', class: `tag${state.linkTag ? '' : ' on'}`, text: 'All tags', 'aria-pressed': String(!state.linkTag), onclick: () => { state.linkTag = ''; renderLinks(); } }),
+    all.slice(0, 30).map(([t, n]) => el('button', {
+      type: 'button', class: `tag${state.linkTag === t ? ' on' : ''}`, 'aria-pressed': String(state.linkTag === t),
+      onclick: () => { state.linkTag = state.linkTag === t ? '' : t; renderLinks(); },
+    }, `#${t}`, el('span', { class: 'tag-n', text: String(n) }))));
+}
+
 function renderLinks() {
   state.editor = null;
+  state.linkFolder = liveFilter(state.linkFolder);
+  if (state.linkTag && !tagCounts().some(([t]) => t === state.linkTag)) state.linkTag = '';
+  linkPrev.tagEd = tagEditor([], () => ({
+    url: normalizeUrl($('#linkUrl')?.value) || '',
+    title: $('#linkTitle')?.value || linkPrev.data?.title || '',
+    description: linkPrev.data?.description || '',
+    site: linkPrev.data?.site || '',
+  }));
+  const addTo = state.linkFolder === 'all' ? '' : state.linkFolder;
   linkPrev.url = '';
   linkPrev.data = null;
   const urlInput = el('input', {
@@ -575,6 +1359,9 @@ function renderLinks() {
     el('div', { class: 'add-link-more' },
       el('input', { id: 'linkTitle', type: 'text', placeholder: 'Title (filled in automatically)', maxlength: 300, 'aria-label': 'Title' }),
       el('input', { id: 'linkNote', type: 'text', placeholder: 'Note (optional)', maxlength: 1000, 'aria-label': 'Note' }),
+      el('label', { class: 'folder-pick' }, icon('folder'), el('span', { class: 'sr-only', text: 'Folder' }),
+        el('select', { id: 'linkFolderPick', 'aria-label': 'Folder' }, folderOptions(addTo))),
+      linkPrev.tagEd.node,
     ),
     el('button', { class: 'btn primary', type: 'submit' }, icon('plus'), 'Add link'),
   );
@@ -596,7 +1383,8 @@ function renderLinks() {
     el('div', { class: 'links-page' },
       listHeader('Links'),
       form,
-      el('div', { class: 'links-tools' }, chips, searchBox('links', 'Search links')),
+      el('div', { class: 'links-tools' }, chips, folderFilter(state.linkFolder, (v) => { state.linkFolder = v; renderLinks(); }), searchBox('links', 'Search links')),
+      tagBar(),
       el('div', { id: 'linkItems', class: 'link-grid' }),
     ),
   );
@@ -630,6 +1418,7 @@ function schedulePreview(delay = 500) {
       return;
     }
     $('#linkTitle').placeholder = data.title || 'Title (optional)';
+    linkPrev.tagEd?.refresh();
     const yt = youtubeId(url);
     box.replaceChildren(yt
       ? richCard(url, data.title, { ...metaOf(data), image: `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg` }, '', false)
@@ -647,19 +1436,22 @@ function renderLinkItems() {
       const yt = !!youtubeId(l.url);
       if (state.linkFilter === 'youtube' && !yt) return false;
       if (state.linkFilter === 'web' && yt) return false;
-      return matches(q, l.title, l.url, l.body, l.meta?.description, l.meta?.site);
+      if (state.linkFolder !== 'all' && !inFolder(l, state.linkFolder)) return false;
+      if (state.linkTag && !(l.meta?.tags || []).includes(state.linkTag)) return false;
+      return matches(q, l.title, l.url, l.body, l.meta?.description, l.meta?.site, (l.meta?.tags || []).map((t) => `#${t}`).join(' '));
     })
     .sort((a, b) => b.createdAt - a.createdAt);
 
   if (!links.length) {
-    box.replaceChildren(el('p', { class: 'empty', text: q || state.linkFilter !== 'all' ? 'No links match.' : 'No links yet. Paste one above.' }));
+    box.replaceChildren(el('p', { class: 'empty', text: q || state.linkFilter !== 'all' || state.linkTag || state.linkFolder !== 'all' ? 'No links match.' : 'No links yet. Paste one above.' }));
     return;
   }
   box.replaceChildren(
     ...links.map((l) => {
       const yt = youtubeId(l.url);
       const actions = el('div', { class: 'link-actions' },
-        el('span', { class: 'muted small', text: ago(l.createdAt) }),
+        el('span', { class: 'muted small' }, ago(l.createdAt), pathOrNone(l)),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move link to a folder', title: 'Move to a folder', onclick: () => moveItem(l.id) }, icon('move')),
         el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Edit link', title: 'Edit', onclick: () => editLink(l.id) }, icon('edit')),
         el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete link', title: 'Delete', onclick: () => deleteLink(l.id) }, icon('trash')),
       );
@@ -670,14 +1462,15 @@ function renderLinkItems() {
             el('span', { class: 'link-site', text: l.meta?.site || 'YouTube' }),
             el('a', { class: 'link-title', href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.title || 'YouTube video' }),
             l.body ? el('p', { class: 'link-note', text: l.body }) : null,
+            tagChips(l),
             actions,
           ),
         );
       }
       if (l.meta?.image || l.meta?.description) {
-        return el('article', { class: 'link-item rich' }, richCard(l.url, l.title, l.meta, l.body), actions);
+        return el('article', { class: 'link-item rich' }, richCard(l.url, l.title, l.meta, l.body), tagChips(l), actions);
       }
-      return el('article', { class: 'link-item' }, linkCard(l.url, l.title, l.body), actions);
+      return el('article', { class: 'link-item' }, linkCard(l.url, l.title, l.body), tagChips(l), actions);
     }),
   );
   backfillPreviews(links);
@@ -687,7 +1480,7 @@ function renderLinkItems() {
 function backfillPreviews(links) {
   if (!navigator.onLine) return;
   for (const l of links) {
-    if (l.meta || linkPrev.tried.has(l.id)) continue;
+    if (hasPreview(l) || linkPrev.tried.has(l.id)) continue;
     linkPrev.tried.add(l.id);
     linkPrev.queue.push(l.id);
   }
@@ -697,10 +1490,10 @@ function backfillPreviews(links) {
     const id = linkPrev.queue.shift();
     try {
       const l = sync.get(id);
-      const data = l && !l.meta ? await fetchPreview(l.url) : null;
+      const data = l && !hasPreview(l) ? await fetchPreview(l.url) : null;
       const now = sync.get(id);
-      if (data && now && !now.meta) {
-        await sync.save({ id, type: 'link', url: now.url, body: now.body, title: now.title || data.title || '', meta: metaOf(data) });
+      if (data && now && !hasPreview(now)) {
+        await sync.save({ id, type: 'link', url: now.url, body: now.body, title: now.title || data.title || '', meta: { ...metaOf(data), tags: now.meta?.tags } });
         if (state.route.tab === 'links') renderLinkItems();
       }
     } finally {
@@ -728,7 +1521,8 @@ async function addLink(e) {
     clearTimeout(linkPrev.timer);
     const data = linkPrev.url === url && linkPrev.data ? linkPrev.data : await fetchPreview(url);
     const title = $('#linkTitle').value.trim() || data?.title || '';
-    await sync.save({ type: 'link', url, title, body: $('#linkNote').value.trim(), meta: metaOf(data) });
+    const tags = linkPrev.tagEd?.get() || [];
+    await sync.save({ type: 'link', url, title, body: $('#linkNote').value.trim(), meta: { ...metaOf(data), tags }, parent: $('#linkFolderPick').value });
     state.linkFilter = 'all';
     renderLinks();
     toast('Link added');
@@ -744,7 +1538,9 @@ function editLink(id) {
   $('#editUrl').value = l.url;
   $('#editTitle').value = l.title;
   $('#editNote').value = l.body;
-  $('#editRefresh').checked = !l.meta;
+  $('#editRefresh').checked = !hasPreview(l);
+  const tagEd = tagEditor(l.meta?.tags || [], () => ({ url: $('#editUrl').value, title: $('#editTitle').value, description: l.meta?.description, site: l.meta?.site }));
+  $('#editTagsBox').replaceChildren(tagEd.node);
   d.returnValue = '';
   d.showModal();
   d.addEventListener('close', async () => {
@@ -752,7 +1548,8 @@ function editLink(id) {
     const url = normalizeUrl($('#editUrl').value);
     if (!url) return toast('That does not look like a web link.');
     let title = $('#editTitle').value.trim();
-    let meta = l.meta || undefined;
+    const tags = tagEd.get();
+    let meta = l.meta ? { ...l.meta } : undefined;
     if (url !== l.url || $('#editRefresh').checked) {
       const data = await fetchPreview(url);
       if (data) {
@@ -762,7 +1559,7 @@ function editLink(id) {
         meta = undefined;
       }
     }
-    await sync.save({ id, type: 'link', url, title, body: $('#editNote').value.trim(), meta });
+    await sync.save({ id, type: 'link', url, title, body: $('#editNote').value.trim(), meta: { ...meta, tags } });
     renderLinkItems();
   }, { once: true });
 }
@@ -778,7 +1575,7 @@ async function deleteLink(id) {
 
 // ---------- secrets & variables (encrypted on this device) ----------
 
-const vault = { key: null, plain: new Map(), lockTimer: null, editing: null, filter: 'all', revealed: new Set(), changing: false, renderToken: 0 };
+const vault = { key: null, plain: new Map(), lockTimer: null, editing: null, filter: 'all', folder: 'all', revealed: new Set(), changing: false, renderToken: 0 };
 const AUTO_LOCK_MS = 10 * 60 * 1000;
 
 function touchVault() {
@@ -868,6 +1665,8 @@ function renderSecrets() {
   }
 
   const editing = vault.editing ? vault.plain.get(vault.editing)?.data : null;
+  vault.folder = liveFilter(vault.folder);
+  const secretFolder = editing ? (sync.get(editing.folder)?.type === 'folder' ? editing.folder : '') : vault.folder === 'all' ? '' : vault.folder;
   const form = el('form', { class: 'secret-form', id: 'secretForm', onsubmit: saveSecret },
     el('input', { id: 'secretName', type: 'text', placeholder: 'Name, e.g. OPENAI_API_KEY', maxlength: 200, required: true, autocomplete: 'off', spellcheck: false, 'aria-label': 'Name', value: editing?.name || '' }),
     el('select', { id: 'secretKind', 'aria-label': 'Type' },
@@ -876,6 +1675,7 @@ function renderSecrets() {
     ),
     el('textarea', { id: 'secretValue', placeholder: 'Value', required: true, spellcheck: false, autocomplete: 'off', 'aria-label': 'Value', value: editing?.value || '' }),
     el('input', { class: 'note-input', id: 'secretNote', type: 'text', placeholder: 'Note (optional), e.g. where it is used', maxlength: 1000, 'aria-label': 'Note', value: editing?.note || '' }),
+    el('label', { class: 'folder-pick note-input' }, icon('folder'), el('select', { id: 'secretFolder', 'aria-label': 'Folder' }, folderOptions(secretFolder))),
     el('div', { class: 'row' },
       el('button', { class: 'btn primary', type: 'submit' }, icon(editing ? 'edit' : 'plus'), editing ? 'Save changes' : 'Add'),
       editing ? el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => { vault.editing = null; renderSecrets(); } }) : null,
@@ -918,7 +1718,7 @@ function renderSecrets() {
       changeForm,
       el('p', { class: 'muted small', text: 'Encrypted on this device with your vault passphrase. The server and backups only store scrambled data.' }),
       form,
-      el('div', { class: 'links-tools' }, chips, searchBox('secrets', 'Search by name or note')),
+      el('div', { class: 'links-tools' }, chips, folderFilter(vault.folder, (v) => { vault.folder = v; renderSecrets(); }), searchBox('secrets', 'Search by name or note')),
       el('div', { id: 'secretItems', class: 'secret-list' }),
     ),
   );
@@ -951,8 +1751,9 @@ async function renderSecretItems() {
   const rows = items
     .map((it) => ({ it, p: vault.plain.get(it.id) }))
     .filter(({ p }) => {
-      if (p.error) return vault.filter === 'all' && !q;
+      if (p.error) return vault.filter === 'all' && vault.folder === 'all' && !q;
       if (vault.filter !== 'all' && (p.data.kind === 'variable' ? 'variable' : 'secret') !== vault.filter) return false;
+      if (vault.folder !== 'all' && !inFolder(it, vault.folder)) return false;
       return matches(q, p.data.name, p.data.note);
     })
     .sort((a, b) => (a.p.data?.name || '').localeCompare(b.p.data?.name || ''));
@@ -973,10 +1774,11 @@ async function renderSecretItems() {
       const isSecret = d.kind !== 'variable';
       const shown = !isSecret || vault.revealed.has(it.id);
       return el('div', { class: 'secret-row' },
-        el('span', { class: 'secret-name' }, d.name, el('span', { class: `badge${isSecret ? ' secret' : ''}`, text: isSecret ? 'Secret' : 'Variable' })),
+        el('span', { class: 'secret-name' }, d.name, el('span', { class: `badge${isSecret ? ' secret' : ''}`, text: isSecret ? 'Secret' : 'Variable' }), pathOrNone(it)),
         el('div', { class: 'secret-actions' },
           isSecret ? el('button', { class: 'btn', type: 'button', text: shown ? 'Hide' : 'Show', onclick: () => { shown ? vault.revealed.delete(it.id) : vault.revealed.add(it.id); renderSecretItems(); } }) : null,
           el('button', { class: 'icon-btn', type: 'button', title: 'Copy value', 'aria-label': `Copy ${d.name}`, onclick: () => copyValue(d.value) }, icon('copy')),
+          el('button', { class: 'icon-btn', type: 'button', title: 'Move to a folder', 'aria-label': `Move ${d.name} to a folder`, onclick: () => moveItem(it.id) }, icon('move')),
           el('button', { class: 'icon-btn', type: 'button', title: 'Edit', 'aria-label': `Edit ${d.name}`, onclick: () => { vault.editing = it.id; renderSecrets(); } }, icon('edit')),
           el('button', { class: 'icon-btn', type: 'button', title: 'Delete', 'aria-label': `Delete ${d.name}`, onclick: () => deleteSecret(it.id, d.name) }, icon('trash')),
         ),
@@ -1051,6 +1853,7 @@ async function saveSecret(e) {
     kind: $('#secretKind').value === 'variable' ? 'variable' : 'secret',
     value: $('#secretValue').value,
     note: $('#secretNote').value.trim(),
+    folder: $('#secretFolder').value,
   };
   if (!data.name) return toast('Give it a name.');
   const body = await encrypt(vault.key, data);
@@ -1098,6 +1901,39 @@ async function changePassphrase(e) {
 
 sync.addEventListener('vault-replaced', () => lockVault(true));
 
+// ---------- Bangla typing ----------
+
+// Every অ/A button shows the current state.
+function showBangla() {
+  const on = isBangla();
+  for (const b of document.querySelectorAll('.lang-btn')) {
+    b.textContent = on ? 'অ' : 'A';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on ? 'Bangla typing is on: "amar" → আমার (Ctrl+M to turn off)' : 'Bangla typing (Ctrl+M)';
+    b.setAttribute('aria-label', on ? 'Bangla typing on' : 'Bangla typing off');
+  }
+}
+
+async function switchBangla() {
+  const field = document.activeElement;
+  try {
+    await toggleBangla();
+  } catch (err) {
+    toast(err.message);
+  }
+  if (field && field !== document.body && (field.tagName === 'TEXTAREA' || field.tagName === 'INPUT')) field.focus();
+}
+
+onBanglaChange((on) => {
+  showBangla();
+  toast(on ? 'Bangla typing on. Type "amar sonar bangla" and press space.' : 'Bangla typing off');
+});
+$('#banglaBtn').addEventListener('mousedown', (e) => e.preventDefault()); // keep the cursor in the text box
+$('#banglaBtn').addEventListener('click', switchBangla);
+document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.lang-btn')) e.preventDefault(); });
+showBangla();
+
 // ---------- sync status, menu, login ----------
 
 async function updateSyncBadge(e) {
@@ -1119,12 +1955,89 @@ async function updateSyncBadge(e) {
 
 function showLogin() {
   $('#app').hidden = true;
+  $('#setup').hidden = true;
   $('#login').hidden = false;
   $('#password').focus();
 }
 
+// ---------- first start: make the sign-in password and the Secrets passphrase ----------
+
+function fillSetup() {
+  $('#setupPass').value = generatePassphrase();
+  $('#setupVault').value = generatePassphrase();
+}
+
+function showSetup(open) {
+  $('#app').hidden = true;
+  $('#login').hidden = true;
+  $('#setup').hidden = false;
+  fillSetup();
+  const err = $('#setupError');
+  err.hidden = open;
+  err.textContent = open ? '' : 'First-run setup closed for safety (it stays open for an hour after the server starts). Restart the server: docker compose restart mimnotes, then reload this page.';
+  $('#setupForm button[type="submit"]').disabled = !open;
+}
+
+$('#setupNew').addEventListener('click', fillSetup);
+for (const b of document.querySelectorAll('[data-copy]')) {
+  b.addEventListener('click', () => copyValue($(`#${b.dataset.copy}`).value));
+}
+$('#setupDownload').addEventListener('click', () => {
+  const text = [
+    'mimnotes',
+    `Address: ${location.origin}`,
+    `Made: ${new Date().toLocaleString()}`,
+    '',
+    `Sign-in password:   ${$('#setupPass').value}`,
+    `Secrets passphrase: ${$('#setupVault').value}`,
+    '',
+    'Keep this file somewhere safe (a password manager is best), then delete it from Downloads.',
+    'If the Secrets passphrase is lost, the secrets cannot be opened by anyone.',
+  ].join('\n');
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: 'mimnotes-passwords.txt' });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+});
+
+$('#setupForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('#setupError');
+  err.hidden = true;
+  const pass = $('#setupPass').value.trim();
+  const phrase = $('#setupVault').value.trim();
+  const fail = (m) => { err.textContent = m; err.hidden = false; };
+  if (pass.length < 10 || phrase.length < 10) return fail('Both need at least 10 characters.');
+  if (pass === phrase) return fail('Use a different passphrase for Secrets than for signing in.');
+  const btn = e.target.querySelector('button[type="submit"]');
+  btn.disabled = true;
+  btn.textContent = 'Setting up…';
+  try {
+    await api.setup(pass);
+    await sync.reset();
+    await sync.sync();
+    if (!sync.get(VAULT_ID)) {
+      const { key, body } = await createVault(phrase);
+      await sync.save({ id: VAULT_ID, type: 'vault', body });
+      vault.key = key;
+      touchVault();
+    }
+    $('#setup').hidden = true;
+    $('#setupPass').value = '';
+    $('#setupVault').value = '';
+    showApp();
+    sync.sync();
+    toast('All set. Secrets are unlocked for now.');
+  } catch (ex) {
+    fail(ex instanceof TypeError ? 'Cannot reach the server.' : ex.message);
+    btn.disabled = false;
+    btn.textContent = 'Start using mimnotes';
+  }
+});
+
 function showApp() {
   $('#login').hidden = true;
+  $('#setup').hidden = true;
   $('#app').hidden = false;
   render();
 }
@@ -1160,16 +2073,139 @@ function describeBackup(b) {
 }
 
 $('#menuBtn').addEventListener('click', async () => {
-  const counts = { note: sync.list('note').length, journal: sync.list('journal').length, link: sync.list('link').length };
-  $('#menuStats').textContent = `${counts.note} notes · ${counts.journal} journal entries · ${counts.link} links on this device`;
+  const counts = { note: sync.list('note').length, journal: sync.list('journal').length, link: sync.list('link').length, folder: sync.list('folder').length };
+  $('#menuStats').textContent = `${counts.note} notes in ${plural(counts.folder, 'folder')} · ${counts.journal} journal entries · ${counts.link} links on this device`;
   $('#menu').showModal();
   try {
     const { data } = await api.me();
     $('#backupInfo').textContent = describeBackup(data.backup);
+    showDriveInfo(data.drive);
   } catch {
     $('#backupInfo').textContent = 'Server not reachable';
+    $('#driveInfo').textContent = '';
   }
 });
+
+// ---------- Google Drive (set up from the app) ----------
+
+function describeDrive(d) {
+  if (!d) return 'Unknown';
+  if (!d.available) return 'Not available on this server';
+  if (!d.connected) return 'Not connected';
+  if (d.uploading) return 'Uploading…';
+  if (d.lastError && (!d.lastUpload || d.lastErrorAt > d.lastUpload)) return `Upload problem: ${d.lastError}`;
+  return d.lastUpload ? `Connected · last upload ${ago(Date.parse(d.lastUpload))}` : 'Connected · first upload soon';
+}
+
+function showDriveInfo(d) {
+  $('#driveInfo').textContent = describeDrive(d);
+  $('#driveBtn').textContent = d?.connected ? 'Manage' : 'Set up';
+}
+
+$('#driveBtn').addEventListener('click', async () => {
+  $('#menu').close();
+  $('#driveDialog').showModal();
+  $('#driveBody').replaceChildren(el('p', { class: 'muted', text: 'Checking…' }));
+  try {
+    renderDrive((await api.drive()).data);
+  } catch (err) {
+    renderDrive(null, err.message);
+  }
+});
+
+$('#driveDialog').addEventListener('close', () => {
+  if (driveFlow.started) api.driveCancel().catch(() => {});
+  driveFlow.started = false;
+});
+
+const driveFlow = { started: false };
+
+function renderDrive(d, error = '') {
+  const body = $('#driveBody');
+  const err = el('p', { class: 'error', role: 'alert', text: error, hidden: !error });
+  if (!d) return body.replaceChildren(err);
+  if (!d.available) {
+    return body.replaceChildren(
+      el('p', { text: 'This server was built without rclone, which does the uploading.' }),
+      el('p', { class: 'muted small', text: 'On the server, update and rebuild: git pull, then docker compose up -d --build. Then open this again.' }),
+      err,
+    );
+  }
+  if (d.connected) {
+    const upload = el('button', { class: 'btn primary', type: 'button', text: d.uploading ? 'Uploading…' : 'Upload now', disabled: d.uploading, onclick: async () => {
+      upload.disabled = true;
+      upload.textContent = 'Uploading…';
+      try { renderDrive((await api.driveUpload()).data); } catch (ex) { renderDrive(d, ex.message); }
+    } });
+    return body.replaceChildren(
+      el('p', { class: 'drive-ok' }, icon('task'), ` Connected. Backups go to the folder "${d.folder}" in your Google Drive.`),
+      el('p', { class: 'muted small', text: describeDrive(d) }),
+      el('p', { class: 'muted small', text: 'mimnotes can only see the files it puts there (Google "drive.file" access), not the rest of your Drive.' }),
+      err,
+      el('div', { class: 'row' },
+        upload,
+        el('button', { class: 'btn danger-text', type: 'button', text: 'Disconnect', onclick: async () => {
+          if (!(await confirmDialog('Disconnect Google Drive?', 'New backups stop going to Drive. Files already there stay.', 'Disconnect'))) return;
+          try { renderDrive((await api.driveDisconnect()).data); } catch (ex) { renderDrive(d, ex.message); }
+        } }),
+      ),
+    );
+  }
+
+  // Not connected: three steps.
+  const paste = el('input', { id: 'drivePaste', type: 'url', placeholder: 'http://127.0.0.1:53682/?state=…&code=…', autocomplete: 'off', spellcheck: false, 'aria-label': 'Address of the page Google opened' });
+  const finish = el('button', { class: 'btn primary', type: 'button', text: 'Finish', disabled: true, onclick: async () => {
+    finish.disabled = true;
+    finish.textContent = 'Connecting…';
+    try {
+      const { data } = await api.driveFinish(paste.value);
+      driveFlow.started = false;
+      toast('Google Drive connected');
+      renderDrive(data);
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+      finish.disabled = false;
+      finish.textContent = 'Finish';
+    }
+  } });
+  paste.addEventListener('input', () => { finish.disabled = !paste.value.includes('code='); });
+  paste.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!finish.disabled) finish.click(); } });
+  const linkBox = el('div', { class: 'drive-link', hidden: true });
+  const start = el('button', { class: 'btn primary', type: 'button', text: 'Open Google sign-in', onclick: async () => {
+    // Open the window now (in the click), so pop-up blockers allow it; point it at Google once known.
+    const win = window.open('', '_blank');
+    start.disabled = true;
+    start.textContent = 'Starting…';
+    err.hidden = true;
+    try {
+      const { data } = await api.driveConnect();
+      driveFlow.started = true;
+      if (win) { win.opener = null; win.location.href = data.url; }
+      linkBox.replaceChildren(el('a', { href: data.url, target: '_blank', rel: 'noopener noreferrer', text: 'Sign-in did not open? Tap here.' }));
+      linkBox.hidden = false;
+      start.textContent = 'Open it again';
+      paste.focus();
+    } catch (ex) {
+      win?.close();
+      err.textContent = ex.message;
+      err.hidden = false;
+      start.textContent = 'Open Google sign-in';
+    } finally {
+      start.disabled = false;
+    }
+  } });
+  body.replaceChildren(
+    el('p', { class: 'muted small', text: 'Nightly backups (all notes, journal and links; secrets stay encrypted) are copied to a folder in your Google Drive. 30 days are kept.' }),
+    el('ol', { class: 'drive-steps' },
+      el('li', {}, el('strong', { text: 'Sign in to Google' }), el('div', { class: 'row' }, start), linkBox),
+      el('li', {}, el('strong', { text: 'Press Allow.' }), ' Google then opens a page that ', el('em', { text: 'does not load' }), ' ("This site can\'t be reached"). That is expected.'),
+      el('li', {}, el('strong', { text: 'Copy that page\'s address' }), ' from the address bar (it starts with http://127.0.0.1:53682) and paste it here:', paste),
+    ),
+    err,
+    el('div', { class: 'row end' }, finish),
+  );
+}
 
 $('#backupBtn').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
@@ -1180,7 +2216,8 @@ $('#backupBtn').addEventListener('click', async (e) => {
     await sync.sync();
     const { data } = await api.backup();
     $('#backupInfo').textContent = describeBackup(data.backup);
-    toast('Backup saved. It is copied to Google Drive within the hour.');
+    showDriveInfo(data.drive);
+    toast(data.drive?.connected ? 'Backup saved. Copying it to Google Drive now.' : 'Backup saved on the server. Set up Google Drive to keep a copy there.');
   } catch (ex) {
     toast(`Backup failed: ${ex.message}`);
   } finally {
@@ -1336,17 +2373,18 @@ async function onImportPick(input) {
     importState.items = items;
     const notes = items.filter((i) => i.type === 'note').length;
     const days = items.filter((i) => i.type === 'journal').length;
+    const folderCount = new Set(items.filter((i) => i.folders?.length).map((i) => i.folders.join('/'))).size;
     const skipped = [];
     if (report.media) skipped.push(`${report.media} photo/attachment file(s)`);
     if (report.other) skipped.push(`${report.other} other file(s)`);
     summary.replaceChildren(
-      el('strong', { text: `Found ${notes} note(s) and ${days} journal entr${days === 1 ? 'y' : 'ies'}.` }),
+      el('strong', { text: `Found ${notes} note(s)${folderCount ? ` in ${plural(folderCount, 'folder')}` : ''} and ${days} journal entr${days === 1 ? 'y' : 'ies'}.` }),
       skipped.length ? el('div', { class: 'muted', text: `Skipped ${skipped.join(' and ')}.` }) : null,
       report.errors.length ? el('div', { class: 'error', text: `${report.errors.length} file(s) could not be read:` }) : null,
       report.errors.length ? el('ul', {}, report.errors.slice(0, 20).map((m) => el('li', { text: m }))) : null,
       items.length
         ? el('ul', {},
-            items.slice(0, 8).map((i) => el('li', { text: i.type === 'journal' ? `Journal ${i.day}` : i.title })),
+            items.slice(0, 8).map((i) => el('li', { text: i.type === 'journal' ? `Journal ${i.day}` : [...(i.folders || []), i.title].join(' / ') })),
             items.length > 8 ? el('li', { text: `…and ${items.length - 8} more` }) : null)
         : null,
     );
@@ -1363,18 +2401,46 @@ for (const id of ['#importJournal', '#importFolders']) {
   });
 }
 
+// Turns a list of folder names into a parent id, creating folders as needed. A name that matches a note
+// at the same level puts the rest under that note as sub-notes (Notion sub-pages, Obsidian folder notes,
+// Logseq "a/b" pages). Under a note, a missing name becomes an empty note, since notes hold notes, not folders.
+function folderResolver() {
+  const cache = new Map();
+  const same = (a, b) => noteTitle(a).toLowerCase() === b.toLowerCase();
+  return async (names) => {
+    let parent = '';
+    let key = '';
+    for (const name of names) {
+      key += `\u0000${name.toLowerCase()}`;
+      if (cache.has(key)) { parent = cache.get(key); continue; }
+      const here = (i) => (i.parent || '') === parent;
+      const found = sync.list('folder').find((f) => here(f) && same(f, name))
+        || sync.list('note').find((n) => here(n) && same(n, name));
+      const type = sync.get(parent)?.type === 'note' ? 'note' : 'folder';
+      parent = found ? found.id : (await sync.save({ type, title: name, body: '', parent })).id;
+      cache.set(key, parent);
+    }
+    return parent;
+  };
+}
+
 $('#importGo').addEventListener('click', async () => {
   if (importState.busy || !importState.items.length) return;
   importState.busy = true;
   const btn = $('#importGo');
   btn.disabled = true;
-  const seen = new Set(sync.list('note').map((n) => `${noteTitle(n).toLowerCase()}\u0000${n.body}`));
+  const keyOf = (path, title, body) => `${path.toLowerCase()}\u0000${title.toLowerCase()}\u0000${body}`;
+  const seen = new Set(sync.list('note').map((n) => keyOf(pathLabel(n), noteTitle(n), n.body)));
+  const placeOf = folderResolver();
   let added = 0;
   let same = 0;
   let merged = 0;
+  let moved = 0;
   const total = importState.items.length;
   try {
-    for (const [i, item] of importState.items.entries()) {
+    // Outer notes first, so a page exists before the sub-pages that go under it.
+    const ordered = [...importState.items].sort((a, b) => (a.folders?.length || 0) - (b.folders?.length || 0));
+    for (const [i, item] of ordered.entries()) {
       if (i % 10 === 0) btn.textContent = `Importing ${i + 1} of ${total}…`;
       if (item.type === 'journal') {
         const existing = sync.list('journal').filter((j) => j.day === item.day).sort((a, b) => a.createdAt - b.createdAt)[0];
@@ -1388,15 +2454,24 @@ $('#importGo').addEventListener('click', async () => {
         }
         continue;
       }
-      const key = `${item.title.toLowerCase()}\u0000${item.body}`;
+      const parent = await placeOf(item.folders || []);
+      const key = keyOf(parent ? pathLabel({ id: '', type: 'note', parent }) : '', item.title, item.body);
       if (seen.has(key)) { same++; continue; } // already imported earlier
       seen.add(key);
-      const fields = { type: 'note', title: item.title, body: item.body };
+      // Imported earlier without folders: move that note into its folder instead of adding a copy.
+      const flat = parent && sync.list('note').find((n) => !n.parent && n.body === item.body && noteTitle(n).toLowerCase() === item.title.toLowerCase());
+      if (flat) {
+        await sync.save({ id: flat.id, type: 'note', parent });
+        moved++;
+        continue;
+      }
+      const fields = { type: 'note', title: item.title, body: item.body, parent };
       if (item.createdAt && item.createdAt < Date.now()) fields.createdAt = item.createdAt;
       await sync.save(fields);
       added++;
     }
     const parts = [`Imported ${added}`];
+    if (moved) parts.push(`moved ${moved} existing note(s) into their folders`);
     if (merged) parts.push(`added ${merged} to existing journal days`);
     if (same) parts.push(`skipped ${same} already here`);
     toast(`${parts.join(', ')}.`);
@@ -1464,7 +2539,14 @@ if ('serviceWorker' in navigator) {
     // Offline with data on the device: let the user keep working.
     if (!(err instanceof AuthError) && sync.items.size) signedIn = true;
   }
-  if (!signedIn) return showLogin();
+  if (!signedIn) {
+    try {
+      const { data } = await api.setupStatus();
+      if (data.needed) return showSetup(data.open);
+    } catch { /* offline: show sign-in */ }
+    return showLogin();
+  }
   showApp();
   sync.sync();
+  checkReminders();
 })();

@@ -1,5 +1,5 @@
 // Service worker: keeps the app itself available offline. Notes are stored by the app in IndexedDB.
-const CACHE = 'mimnotes-shell-v4';
+const CACHE = 'mimnotes-shell-v7';
 const SHELL = [
   '/',
   '/index.html',
@@ -10,6 +10,10 @@ const SHELL = [
   '/js/render.js',
   '/js/vault.js',
   '/js/import.js',
+  '/js/tags.js',
+  '/js/remind.js',
+  '/js/bangla.js',
+  '/vendor/avro-phonetic.js',
   '/vendor/marked.esm.js',
   '/vendor/purify.es.mjs',
   '/manifest.webmanifest',
@@ -63,4 +67,16 @@ self.addEventListener('fetch', (event) => {
       }
     }),
   );
+});
+
+// Tapping a reminder alert opens (or focuses) the app on the Journal.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if ('focus' in w) { w.navigate?.('/#/journal'); return w.focus(); }
+    }
+    return self.clients.openWindow('/#/journal');
+  })());
 });

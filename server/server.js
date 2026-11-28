@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { openDb, ValidationError } from './db.js';
 import { Backup } from './backup.js';
 import { getPreview, getImage } from './preview.js';
+import { Drive } from './drive.js';
+import { Reminders } from './reminders.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -14,6 +16,7 @@ const PORT = Number(env.PORT || 3000);
 const DATA_DIR = path.resolve(env.DATA_DIR || path.join(here, '..', 'data'));
 const BACKUP_DIR = path.resolve(env.BACKUP_DIR || path.join(here, '..', 'backups'));
 const PUBLIC_DIR = path.resolve(env.PUBLIC_DIR || path.join(here, '..', 'public'));
+const RCLONE_DIR = path.resolve(env.RCLONE_CONFIG_DIR || path.join(DATA_DIR, 'rclone'));
 const COOKIE_SECURE = env.COOKIE_SECURE !== 'false';
 const TRUST_PROXY = env.TRUST_PROXY !== 'false';
 const SESSION_DAYS = Math.max(1, Number(env.SESSION_DAYS || 90));
@@ -38,26 +41,68 @@ function dropRoot() {
   };
   own(DATA_DIR, 1);
   own(BACKUP_DIR, 3);
+  own(RCLONE_DIR, 0);
+  for (const f of fs.readdirSync(RCLONE_DIR)) fs.chownSync(path.join(RCLONE_DIR, f), uid, gid);
   process.setgroups?.([]);
   process.setgid(gid);
   process.setuid(uid);
 }
 
-const PASSWORD = env.APP_PASSWORD || '';
-if (PASSWORD.length < 8) {
-  console.error('APP_PASSWORD must be set and at least 8 characters long (see .env.example).');
+// Sign-in password: APP_PASSWORD from .env, or else the one made on the first-run screen (DATA_DIR/auth.json,
+// stored as a scrypt hash). With neither, the app shows the first-run screen to the first visitor, but only
+// for SETUP_WINDOW_MINUTES after the server starts, so an unclaimed server cannot be claimed later by someone else.
+if (env.APP_PASSWORD && env.APP_PASSWORD.length < 8) {
+  console.error('APP_PASSWORD must be at least 8 characters long (or leave it out to choose one in the app).');
   process.exit(1);
 }
-const pwSalt = crypto.randomBytes(16);
-const pwHash = crypto.scryptSync(PASSWORD, pwSalt, 32);
+const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
+const SETUP_WINDOW = Math.max(5, Number(env.SETUP_WINDOW_MINUTES || 60)) * 60_000;
+const startedAt = Date.now();
+let pw = null; // { salt, hash, fromEnv }
+
+function loadPassword() {
+  if (env.APP_PASSWORD) {
+    const salt = crypto.randomBytes(16);
+    return { salt, hash: crypto.scryptSync(env.APP_PASSWORD, salt, 32), fromEnv: true };
+  }
+  try {
+    const a = JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
+    return { salt: Buffer.from(a.salt, 'base64'), hash: Buffer.from(a.hash, 'base64'), fromEnv: false };
+  } catch {
+    return null;
+  }
+}
+
+function savePassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 32);
+  fs.writeFileSync(AUTH_FILE, JSON.stringify({ salt: salt.toString('base64'), hash: hash.toString('base64'), at: new Date().toISOString() }, null, 2), { mode: 0o600 });
+  pw = { salt, hash, fromEnv: false };
+}
+
 const checkPassword = (input) =>
-  typeof input === 'string' && input.length <= 1024 && crypto.timingSafeEqual(crypto.scryptSync(input, pwSalt, 32), pwHash);
+  !!pw && typeof input === 'string' && input.length <= 1024 && crypto.timingSafeEqual(crypto.scryptSync(input, pw.salt, 32), pw.hash);
+const setupOpen = () => !pw && Date.now() - startedAt < SETUP_WINDOW;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
+fs.mkdirSync(RCLONE_DIR, { recursive: true });
 dropRoot();
+pw = loadPassword();
+// rclone looks for its settings here.
+process.env.RCLONE_CONFIG = path.join(RCLONE_DIR, 'rclone.conf');
 const store = openDb(path.join(DATA_DIR, 'notes.sqlite'));
 const backup = new Backup(store, { dir: BACKUP_DIR, time: env.BACKUP_TIME, keepLocal: env.BACKUP_KEEP_LOCAL, log });
+const reminders = new Reminders(store, { dataDir: DATA_DIR, log });
+const drive = new Drive({
+  configDir: RCLONE_DIR,
+  backupDir: BACKUP_DIR,
+  remote: env.RCLONE_REMOTE,
+  dest: env.RCLONE_DEST,
+  keepDays: env.BACKUP_KEEP_DAYS,
+  every: env.UPLOAD_EVERY,
+  log,
+});
 
 // ---------- helpers ----------
 
@@ -182,11 +227,27 @@ async function api(req, res, url) {
 
   if (route === '/health') return send(res, 200, { ok: true });
 
+  // First run: no password yet. The browser makes the password and sends it once over HTTPS.
+  if (route === '/setup' && method === 'GET') return send(res, 200, { needed: !pw, open: setupOpen() });
+  if (route === '/setup' && method === 'POST') {
+    if (!sameOrigin(req)) return fail(res, 403, 'Forbidden');
+    if (pw) return fail(res, 409, 'This app is already set up. Sign in instead.');
+    if (!setupOpen()) return fail(res, 403, 'First-run setup closed for safety after an hour. Restart the server (docker compose restart mimnotes) and open the app again.');
+    const { password } = await readJson(req, 4096);
+    if (typeof password !== 'string' || password.length < 10 || password.length > 1024) return fail(res, 422, 'Use at least 10 characters.');
+    savePassword(password);
+    log('First-run setup done: sign-in password saved');
+    const token = crypto.randomBytes(32).toString('base64url');
+    store.addSession(hashToken(token), SESSION_TTL);
+    return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, SESSION_TTL / 1000) });
+  }
+
   if (route === '/login' && method === 'POST') {
     if (!sameOrigin(req)) return fail(res, 403, 'Forbidden');
     const ip = clientIp(req);
     if (throttled(ip)) return fail(res, 429, 'Too many attempts. Try again in 15 minutes.');
     const { password } = await readJson(req, 4096);
+    if (!pw) return fail(res, 409, 'This app is not set up yet. Reload the page.');
     if (!checkPassword(password)) {
       recordFailure(ip);
       log(`Failed login from ${ip}`);
@@ -208,7 +269,7 @@ async function api(req, res, url) {
   if (method !== 'GET' && !sameOrigin(req)) return fail(res, 403, 'Forbidden');
 
   if (route === '/me' && method === 'GET') {
-    return send(res, 200, { ok: true, counts: store.counts(), backup: backup.status() });
+    return send(res, 200, { ok: true, counts: store.counts(), backup: backup.status(), drive: drive.status() });
   }
 
   if (route === '/changes' && method === 'GET') {
@@ -231,9 +292,48 @@ async function api(req, res, url) {
 
   if (route === '/backup' && method === 'POST') {
     try {
-      return send(res, 200, { ok: true, backup: backup.run() });
+      const status = backup.run();
+      drive.uploadSoon(3000);
+      return send(res, 200, { ok: true, backup: status, drive: drive.status() });
     } catch (err) {
       return fail(res, 500, err.message);
+    }
+  }
+
+  // Reminder emails (Resend): settings and a test email. The API key is never sent back.
+  if (route === '/email' && method === 'GET') return send(res, 200, reminders.status());
+  if (route === '/email' && method === 'POST') {
+    try {
+      const body = await readJson(req, 8192);
+      const origin = req.headers.origin && /^https?:\/\/[^/]+$/.test(req.headers.origin) ? req.headers.origin : '';
+      return send(res, 200, reminders.save(body || {}, origin));
+    } catch (err) {
+      return fail(res, 422, err.message);
+    }
+  }
+  if (route === '/email/test' && method === 'POST') {
+    try {
+      await reminders.test();
+      return send(res, 200, reminders.status());
+    } catch (err) {
+      return fail(res, 422, err.message);
+    }
+  }
+
+  // Google Drive backup: connect, finish, upload now, disconnect.
+  if (route.startsWith('/drive')) {
+    try {
+      if (route === '/drive' && method === 'GET') return send(res, 200, drive.status());
+      if (route === '/drive/connect' && method === 'POST') return send(res, 200, { url: await drive.startConnect() });
+      if (route === '/drive/finish' && method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, await drive.finishConnect(body.url));
+      }
+      if (route === '/drive/cancel' && method === 'POST') { drive.cancelConnect(); return send(res, 200, drive.status()); }
+      if (route === '/drive/upload' && method === 'POST') return send(res, 200, await drive.upload());
+      if (route === '/drive/disconnect' && method === 'POST') return send(res, 200, drive.disconnect());
+    } catch (err) {
+      return fail(res, 422, err.message);
     }
   }
 
@@ -339,7 +439,10 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   log(`mimnotes listening on port ${PORT} (data: ${DATA_DIR}, backups: ${BACKUP_DIR})`);
+  if (!pw) log(`First start: open the app in your browser within ${SETUP_WINDOW / 60_000} minutes to make your sign-in password.`);
   backup.start();
+  drive.start();
+  reminders.start();
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

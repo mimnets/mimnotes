@@ -3,13 +3,15 @@
 A small, self-hosted notes app you can install on your phone and computer (PWA).
 
 - **Notes** in Markdown, with `[[wiki links]]` and to-do lists
-- **Journal**: one entry per day
-- **Links** with previews: title, description and picture are filled in for you (Open Graph). GitHub repos show stars and language; YouTube, X, TikTok, Vimeo and Spotify use their official embeds. YouTube videos play inside the app.
+- **Folders** inside folders, and **sub-notes** inside notes. One folder tree holds notes, links and secrets. Double-click a note in the list to edit it; use **⋯** on any row to move, rename or delete.
+- **Journal**: one entry per day, with **reminders** (one-time or repeating) that alert you in the app and can **email you** through Resend
+- **Links** with previews: title, description and picture are filled in for you (Open Graph). GitHub repos show stars and language; YouTube, X, TikTok, Vimeo and Spotify use their official embeds. YouTube videos play inside the app. **Tags** are suggested from the site, title and description, and you can filter by tag or folder.
 - **Secrets**: API keys, passwords and variables, encrypted on your device, with a strong-passphrase generator
-- **Import** from Obsidian, Logseq, Notion, Bear, Joplin, Evernote, Google Keep, Simplenote, Markdown/text/HTML files and .zip exports (**⋯ → Import notes**)
+- **Import** from Obsidian, Logseq, Notion, Bear, Joplin, Evernote, Google Keep, Simplenote, Markdown/text/HTML files and .zip exports (**⋯ → Import notes**). **Folders and sub-pages are kept as they were.**
+- **Bangla typing** (Avro phonetic): type `amar sOnar bangla` and get আমার সোনার বাংলা, word by word as you press space. Turn it on with the **A/অ** button or **Ctrl+M**.
 - Works **offline**; changes sync when you are back online
 - **More room to read**: drag the divider to resize the list, hide the list, collapse the sidebar, move the menu to the top (**⋯ → Menu at top**), or use **Full window** (`Esc` to leave)
-- **Nightly backup to Google Drive** (30 days kept)
+- **Nightly backup to Google Drive** (30 days kept), connected from inside the app
 
 No photo uploads: text and links only (link preview pictures are shown, loaded through your server).
 
@@ -22,17 +24,18 @@ No photo uploads: text and links only (link preview pictures are shown, loaded t
  your reverse proxy (Caddy / nginx / NPM)
         │  http://server:3000
         ▼
- ┌─────────────── docker compose on OCI ───────────────┐
- │  mimnotes          Node server + SQLite (./data)     │
- │    └─ 02:00 nightly: snapshot + Markdown → ./backups │
- │  mimnotes-backup   rclone: ./backups → Google Drive  │
- └──────────────────────────────────────────────────────┘
+ ┌─────────────── docker compose on OCI ──────────────────┐
+ │  mimnotes   Node server + SQLite (./data)               │
+ │    ├─ 02:00 nightly: snapshot + Markdown → ./backups    │
+ │    ├─ hourly: rclone copies ./backups → Google Drive    │
+ │    └─ every minute: reminder emails (Resend)            │
+ └─────────────────────────────────────────────────────────┘
 ```
 
 - Notes live in `./data/notes.sqlite` on your server. Each device keeps an offline copy.
 - If the same note is edited on two devices, both versions are kept (one is named "… (conflict copy)").
-- Secrets are encrypted in the browser (AES-256-GCM, key made from your vault passphrase with PBKDF2, 600,000 rounds). The server, the database and the Drive backups only ever hold encrypted data. **If you forget the vault passphrase, the secrets cannot be recovered.**
-- No third-party packages: Node's built-in SQLite, plus `marked` and `DOMPurify` copied into `public/vendor`.
+- Secrets are encrypted in the browser (AES-256-GCM, key made from your Secrets passphrase with PBKDF2, 600,000 rounds). The server, the database and the Drive backups only ever hold encrypted data. Even which folder a secret is in is stored encrypted. **If you forget the Secrets passphrase, the secrets cannot be recovered.**
+- No third-party JavaScript packages: Node's built-in SQLite, plus `marked`, `DOMPurify` and OmicronLab's [jsAvroPhonetic](https://github.com/torifat/jsAvroPhonetic) (MPL 1.1, unchanged) copied into `public/vendor`. The Docker image adds `rclone` from Alpine's packages for the Drive upload.
 
 The images run on ARM64 (OCI Ampere) and x86-64.
 
@@ -41,21 +44,20 @@ The images run on ARM64 (OCI Ampere) and x86-64.
 ```bash
 git clone <this repo> mimnotes && cd mimnotes
 cp .env.example .env
-nano .env            # set APP_PASSWORD (long!), TZ, etc.
+nano .env            # set TZ (e.g. Asia/Dhaka). Nothing else is required.
 docker compose up -d --build
-docker compose logs -f mimnotes
 ```
 
 `curl http://127.0.0.1:3000/api/health` should print `{"ok":true}`.
 
 ## 2. Put it behind HTTPS
 
-The app needs HTTPS to be installable and for Secrets to work. Point a subdomain (for example `mimnotes.mimnets.dpdns.org`) to your reverse proxy and forward it to port `3000`.
+The app needs HTTPS to be installable and for Secrets to work. Point a subdomain (for example `notes.example.com`) to your reverse proxy and forward it to port `3000`.
 
 Caddy:
 
 ```
-mimnotes.mimnets.dpdns.org {
+notes.example.com {
     reverse_proxy 127.0.0.1:3000
 }
 ```
@@ -73,52 +75,74 @@ location / {
 
 If your proxy runs in its own Docker container, use the server's private IP or a shared Docker network instead of `127.0.0.1`. Don't open port 3000 in the OCI security list: only the proxy needs it.
 
-## 3. Connect Google Drive (once)
+## 3. First start (in the browser)
 
-This uses [rclone](https://rclone.org/drive/). Choose the `drive.file` scope so rclone can only see the files it creates, not the rest of your Drive.
+Open `https://notes.example.com` **within an hour of starting the server**. The welcome screen makes two things for you on your device:
 
-On the server:
+1. your **sign-in password**, and
+2. your **Secrets passphrase**.
 
-```bash
-mkdir -p rclone
-docker run --rm -it -v "$PWD/rclone:/config/rclone" rclone/rclone:1 config
-```
+Save both (copy them into a password manager, or tap **Download both as a text file** and move it somewhere safe), tick **I have saved both**, and you're in.
 
-Answer: `n` (new remote) → name `gdrive` → storage `drive` → client_id and client_secret empty → scope **`drive.file`** → service_account_file empty → advanced config `n` → auto config **`n`**.
+- The welcome screen only appears until a password exists, and only for an hour after the server starts, so nobody else can claim a server you set up and forgot. If the hour passed, run `docker compose restart mimnotes` and reload.
+- Prefer to set the password yourself? Put `APP_PASSWORD=…` in `.env`; the welcome screen is then skipped.
+- **Forgot the sign-in password?** On the server: `rm data/auth.json && docker compose restart mimnotes`, then open the app to make a new one. Your notes are not touched. (A lost **Secrets passphrase** cannot be reset.)
 
-rclone then prints a command like `rclone authorize "drive" "eyJ..."`. Run that on your Windows PC, which has a browser:
+## 4. Connect Google Drive (in the app)
 
-```powershell
-winget install Rclone.Rclone
-rclone authorize "drive" "eyJ..."      # paste the exact command rclone printed
-```
+**⋯ → Google Drive → Set up**, then:
 
-Sign in to Google, then copy the token it prints back into the server prompt. Finish with `y` and `q`. Then:
+1. Tap **Open Google sign-in** and choose your Google account.
+2. Press **Allow**. Google then opens a page that **does not load** ("This site can't be reached", address starting with `http://127.0.0.1:53682/?state=…&code=…`). That is expected.
+3. Copy that page's whole address from the address bar, paste it into the app, and tap **Finish**.
 
-```bash
-docker compose restart mimnotes-backup
-docker compose logs -f mimnotes-backup     # should say "Upload finished"
-```
+The app only gets Google's `drive.file` access: it can see the files it creates and nothing else in your Drive. Do the three steps within 10 minutes; the code in that address works only once.
 
 In Google Drive you'll get a folder **mimnotes backup** with:
 
 - `db/notes-YYYY-MM-DD.sqlite`: full snapshot each night, 30 days kept (the full restore file)
-- `markdown/`: every note, journal entry and `Links.md` as readable files (secrets are not included)
+- `markdown/`: every note in its folders, journal entries, and `Links.md` (grouped by folder, with tags). Secrets are not included.
 
-You can also tap **⋯ → Back up now** in the app; the upload follows within an hour.
+**⋯ → Back up now** makes a backup and uploads it right away. **⋯ → Google Drive → Manage** shows the last upload and has **Upload now** and **Disconnect**.
 
-## 4. Install on your devices
+## 5. Email reminders (optional)
 
-Open `https://mimnotes.<your-domain>` and sign in with `APP_PASSWORD`.
+Reminders always alert you in the app (allow notifications when asked). To also get them by **email**:
+
+1. Make a free account at [resend.com](https://resend.com) (100 emails a day).
+2. In Resend: **API Keys → Create API key**, permission **Sending access**. Copy the key (it starts with `re_`).
+3. In mimnotes: **⋯ → Email reminders → Set up**: paste the key, enter your email, **Send test email**, **Save**.
+
+Until you add your own domain in Resend, keep the "from" as `onboarding@resend.dev`; Resend then only delivers to the address you signed up with. The key is stored in `data/email.json` on your server (not in the database, so it is never part of the Drive backups) and is never sent back to the app.
+
+Then, in **Journal**, tap the bell (or the bell in a day's entry), set the time and repeat, and tick **Email me too**. Times use your server's `TZ`, so keep it the same as your phone's time zone.
+
+## 6. Install on your devices
 
 - **Android (Chrome)**: menu → *Add to Home screen* / *Install app*
 - **Windows (Chrome/Edge)**: install icon in the address bar, or **⋯ → Install app on this device**
 
-## Choosing a vault passphrase
+## Folders, sub-notes and import
 
-Use the **Generate a strong passphrase** button when you set up Secrets. It makes something like `K7QM-X9TP-4HRW-N3CF-V8JD` (100 bits of randomness) on your device. Save it in a password manager (Bitwarden, 1Password, Google Password Manager…) or write it on paper kept somewhere safe. It must be different from your sign-in password. Nobody, including the server, can recover it.
+- **Notes list → Folders view**: tap a folder to open it, **⋯** for *New note here*, *New folder inside*, *Rename*, *Move*, *Delete*. Double-click a folder to rename it.
+- **Sub-notes**: **⋯ → Add a sub-note** on a note, or the sub-note button in the editor. A note with sub-notes opens like a folder.
+- **Move** anything with **⋯ → Move…** or the **Move** link above a note's title. Type in the box to find a folder, or a note to put it under.
+- Deleting a folder or a note never deletes what's inside: those move up one level.
+- **Recent** shows all notes by last edit, with their folder.
+- **Import** keeps the structure: Obsidian/Markdown folders become folders; Notion sub-pages, Obsidian folder notes (`Docker.md` next to `Docker/`) and Logseq `parent/child` pages become sub-notes; each Evernote `.enex` notebook becomes a folder. If you imported a vault before folders existed, import it again: notes that are already here are moved into their folders instead of copied.
 
-If you prefer to make your own: use 5 or more random words (for example by rolling dice with the EFF word list), not a sentence or a song lyric.
+## Bangla typing
+
+Tap **A** (bottom of the side menu, or in the editor toolbar) or press **Ctrl+M**. It turns into **অ** and each word you type becomes Bangla when you press space or Enter. It follows the Avro Phonetic rules, the same as the Avro keyboard:
+
+| Type | Get |
+| --- | --- |
+| `amar sOnar bangla` | আমার সোনার বাংলা |
+| `ami tOmay valObashi.` | আমি তোমায় ভালোবাশি। |
+| `kemon acho` | কেমন আছ |
+| `Dhaka`, `2026` | ঢাকা, ২০২৬ |
+
+Capital `O` gives ো (`sOnar` → সোনার; `sonar` → সনার). Links, emails, Markdown marks around a word, and fields like passwords, secret values, tags and web addresses are left alone. Press Ctrl+Z to undo a conversion. On a phone with a Bangla keyboard (Ridmik, Gboard Bangla), you don't need it; it is off by default and remembered per device.
 
 ## Restore from a backup
 
@@ -135,37 +159,46 @@ Devices pick the restored data up on their next sync. To start clean on a device
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose up -d --build --remove-orphans
 ```
+
+`--remove-orphans` removes the old `mimnotes-backup` container from earlier versions; uploading now happens inside `mimnotes`. An existing `./rclone/rclone.conf` keeps working.
 
 ## Settings (`.env`)
 
+All optional.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `APP_PASSWORD` | (required) | Sign-in password, at least 8 characters |
+| `APP_PASSWORD` | (made in the app) | Sign-in password, at least 8 characters. Leave out to use the welcome screen. |
+| `SETUP_WINDOW_MINUTES` | `60` | How long after start the welcome screen accepts a new password |
 | `APP_PORT` | `3000` | Port the proxy forwards to |
-| `TZ` | `UTC` | Time zone, e.g. `Asia/Dhaka` |
+| `TZ` | `UTC` | Time zone, e.g. `Asia/Dhaka` (backups and reminder times) |
 | `BACKUP_TIME` | `02:00` | Nightly backup time |
 | `BACKUP_KEEP_LOCAL` | `7` | Snapshots kept on the server |
 | `BACKUP_KEEP_DAYS` | `30` | Days of snapshots kept in Google Drive |
 | `RCLONE_REMOTE` | `gdrive` | rclone remote name |
 | `RCLONE_DEST` | `mimnotes backup` | Folder in Google Drive |
-| `UPLOAD_EVERY` | `3600` | Seconds between upload checks |
+| `UPLOAD_EVERY` | `3600` | Seconds between uploads to Drive |
+| `RESEND_API_KEY`, `REMINDER_EMAIL_TO`, `REMINDER_EMAIL_FROM` | | Email settings, if you prefer `.env` to the app |
+| `APP_URL` | | Link put in reminder emails (otherwise taken from the address you saved email settings from) |
 | `COOKIE_SECURE` | `true` | Set `false` only for plain-http local testing |
 | `SESSION_DAYS` | `90` | How long a device stays signed in |
 | `TRUST_PROXY` | `true` | Use `X-Forwarded-For` for the login rate limit |
 
 ## Security notes
 
-- Login is limited to 10 failed tries per IP every 15 minutes. Sessions are HttpOnly, SameSite=Strict cookies.
+- Login is limited to 10 failed tries per IP every 15 minutes. Sessions are HttpOnly, SameSite=Strict cookies. The password is stored only as a scrypt hash (`data/auth.json`).
 - All Markdown is sanitized and a strict Content-Security-Policy is set. Only YouTube's privacy-friendly player (`youtube-nocookie.com`) can be embedded.
 - Link previews are fetched by the server for signed-in users only. It refuses private and internal addresses (including the cloud metadata address 169.254.169.254), re-checks every redirect, and limits size and time. Preview pictures are passed through the server, so the linked sites never see your devices.
+- `./rclone/rclone.conf` holds the Google Drive token and `./data/email.json` the Resend key: keep the server folder private.
 - To sign out every device at once, clear the saved sessions: `docker compose exec mimnotes node -e "new (require('node:sqlite').DatabaseSync)('/data/notes.sqlite').exec('DELETE FROM sessions')"`.
 
 ## Local development
 
 ```bash
-APP_PASSWORD=local-test-password COOKIE_SECURE=false node server/server.js
+COOKIE_SECURE=false node server/server.js      # first visit shows the welcome screen
+# or: APP_PASSWORD=local-test-password COOKIE_SECURE=false node server/server.js
 # open http://localhost:3000
 ```
 

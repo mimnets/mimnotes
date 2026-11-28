@@ -170,16 +170,30 @@ function fromMarkdown(path, text, opts) {
   if (day) return [{ type: 'journal', day, body }];
   let title = cleanTitle(name);
   const h1Title = title;
-  // Optional: keep the folder in the title, e.g. "OCI / Setup" (the top folder of a picked vault is left out).
+  // Keep the folders (the top folder of a picked vault is left out). The app turns a folder into sub-notes
+  // when a note with the same name sits next to it (Notion sub-pages, Obsidian folder notes).
+  let folders = [];
   if (opts.folders) {
-    const dirs = path.split('/').slice(0, -1).filter((d) => d && !/\.zip$/i.test(d)).slice(opts.rootDepth || 0);
-    const folder = dirs.map((d) => cleanTitle(d)).filter((d) => d !== title).join(' / ');
-    if (folder) title = `${folder} / ${title}`.slice(0, 300);
+    folders = folderNames(path, opts);
+    // Logseq namespaces: "Projects___Web.md" is the page "Projects/Web", a sub-page of "Projects".
+    const parts = title.split('/').map((t) => t.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      title = parts.pop();
+      folders = folders.concat(parts);
+    }
   }
   // Notion and Bear put the title as the first heading: keep it out of the body.
   const h1 = body.match(/^# (.+)\n+/);
   if (h1 && cleanTitle(h1[1]) === h1Title) body = body.slice(h1[0].length);
-  return [{ type: 'note', title, body }];
+  return [{ type: 'note', title, body, folders }];
+}
+
+// Folder names from a file's path. Logseq keeps every page in pages/, so that folder is left out.
+function folderNames(path, opts) {
+  return path.split('/').slice(0, -1)
+    .slice(opts.rootDepth || 0)
+    .filter((d) => d && !/\.zip$/i.test(d) && !/^(pages|journals)$/i.test(d))
+    .map((d) => cleanTitle(d));
 }
 
 function fromHtml(path, text, opts) {
@@ -192,7 +206,9 @@ function fromHtml(path, text, opts) {
   return fromMarkdown(path, body, opts).map((n) => (n.type === 'note' && title ? { ...n, title: cleanTitle(title) } : n));
 }
 
-function fromEnex(text) {
+function fromEnex(path, text, opts) {
+  // An .enex file is one Evernote notebook: it becomes a folder.
+  const notebook = opts.folders ? [...folderNames(path, opts), cleanTitle(baseName(path))] : [];
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   if (doc.querySelector('parsererror')) throw new Error('Could not read the Evernote file');
   return [...doc.getElementsByTagName('note')].map((note) => {
@@ -204,6 +220,7 @@ function fromEnex(text) {
       // <en-todo/> is self-closing in Evernote's XML but not in HTML, where it would swallow the item's text.
       body: htmlToMarkdown(get('content').replace(/<en-todo\b([^>]*?)\/>/gi, '<en-todo$1></en-todo>')),
       createdAt: created ? Date.UTC(created[1], created[2] - 1, created[3], created[4], created[5], created[6]) : undefined,
+      folders: notebook,
     };
   });
 }
@@ -264,10 +281,11 @@ async function parseEntry(path, readBytes, opts, report, depth = 0) {
     }
     if (/\.(md|markdown|mdown|mkd|txt|text)$/.test(lower)) return fromMarkdown(path, td.decode(await readBytes()), opts);
     if (/\.html?$/.test(lower)) return fromHtml(path, td.decode(await readBytes()), opts);
-    if (lower.endsWith('.enex')) return fromEnex(td.decode(await readBytes()));
+    if (lower.endsWith('.enex')) return fromEnex(path, td.decode(await readBytes()), opts);
     if (lower.endsWith('.json')) {
       const parsed = fromJson(path, td.decode(await readBytes()));
-      if (parsed) return parsed;
+      // Keep and Simplenote have no folders of their own; a picked folder's subfolders are kept.
+      if (parsed) return parsed.map((n) => ({ ...n, folders: opts.folders ? folderNames(path, opts).filter((d) => !/^(keep|takeout)$/i.test(d)) : [] }));
     }
   } catch (err) {
     report.errors.push(`${path}: ${err.message}`);
