@@ -12,11 +12,11 @@ services:
     environment:
       TZ: ${TZ:-UTC}
     ports:
-      # Your HTTPS reverse proxy forwards to this port.
-      - "${APP_PORT:-3000}:3000"
+      # Only reachable from the server itself: browsers come in through your HTTPS proxy
+      # (Nginx Proxy Manager etc.). See README "Put it behind HTTPS".
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
     volumes:
       - ./data:/data
       - ./backups:/backups
       # Google Drive sign-in made in the app (⋯ → Google Drive). Keep it private.
       - ./rclone:/config/rclone
-

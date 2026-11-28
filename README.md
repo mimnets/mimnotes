@@ -50,19 +50,43 @@ docker compose up -d --build
 
 `curl http://127.0.0.1:3000/api/health` should print `{"ok":true}`.
 
-## 2. Put it behind HTTPS
+## 2. Put it behind HTTPS (Nginx Proxy Manager)
 
-The app needs HTTPS to be installable and for Secrets to work. Point a subdomain (for example `notes.example.com`) to your reverse proxy and forward it to port `3000`.
+The app only works over HTTPS: on plain `http://` browsers refuse its sign-in cookie (you are signed out right after signing in), its encryption and offline mode. Port 3000 only listens inside the server (`127.0.0.1`), so the proxy is the only way in.
 
-Caddy:
+**1. Let Nginx Proxy Manager reach mimnotes over a shared Docker network.** Find NPM's network:
 
+```bash
+docker ps --format '{{.Names}}'                       # find the NPM container's name
+docker inspect <npm-container> -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
 ```
-notes.example.com {
-    reverse_proxy 127.0.0.1:3000
-}
+
+Next to `docker-compose.yml`, create `docker-compose.override.yml` (Compose picks it up automatically), with that network name:
+
+```yaml
+services:
+  mimnotes:
+    networks: [default, npm]
+networks:
+  npm:
+    external: true
+    name: npm_default        # the name you found above
 ```
 
-nginx:
+Then `docker compose up -d --build --remove-orphans`.
+
+**2. In NPM: Hosts → Proxy Hosts → Add Proxy Host**
+
+- Domain name: your domain, or with no domain of your own your IP with dashes plus `.sslip.io`, e.g. `150-136-150-227.sslip.io`
+- Scheme `http`, Forward Hostname `mimnotes`, Forward Port `3000`
+- Turn on *Block Common Exploits*
+- **SSL** tab: *Request a new SSL Certificate*, turn on *Force SSL* and *HTTP/2 Support*, agree, Save
+
+NPM already sends `X-Forwarded-For`, which the login rate limit uses.
+
+**3. Close port 3000.** In the OCI console, remove any ingress rule for port 3000. Only 80 and 443 (NPM) need to be open.
+
+Using another proxy on the host itself (nginx, Caddy)? Forward to `http://127.0.0.1:3000`:
 
 ```nginx
 location / {
@@ -72,8 +96,6 @@ location / {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
-
-If your proxy runs in its own Docker container, use the server's private IP or a shared Docker network instead of `127.0.0.1`. Don't open port 3000 in the OCI security list: only the proxy needs it.
 
 ## 3. First start (in the browser)
 
@@ -173,6 +195,7 @@ All optional.
 | `APP_PASSWORD` | (made in the app) | Sign-in password, at least 8 characters. Leave out to use the welcome screen. |
 | `SETUP_WINDOW_MINUTES` | `60` | How long after start the welcome screen accepts a new password |
 | `APP_PORT` | `3000` | Port the proxy forwards to |
+| `APP_BIND` | `127.0.0.1` | Where port 3000 listens. Keep it; use `0.0.0.0` only for a proxy on another machine |
 | `TZ` | `UTC` | Time zone, e.g. `Asia/Dhaka` (backups and reminder times) |
 | `BACKUP_TIME` | `02:00` | Nightly backup time |
 | `BACKUP_KEEP_LOCAL` | `7` | Snapshots kept on the server |
