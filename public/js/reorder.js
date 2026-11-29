@@ -86,6 +86,7 @@ export const isOrdered = (id) => { const item = sync.get(id); return !!item && l
 // ---------- dragging ----------
 
 let drag = null;
+let justDragged = false;
 const DROP = ['drop-before', 'drop-after', 'drop-inside'];
 const ROWS = '#listPane .tree-row.folder, #listPane .tree-row.note';
 
@@ -147,6 +148,7 @@ function endDrag(apply) {
   clearMarks();
   d.row.classList.remove('dragging');
   document.body.classList.remove('drag-active');
+  if (d.active) { justDragged = true; setTimeout(() => { justDragged = false; }, 0); }
   if (!apply || !d.active || !d.target) return;
   const t = sync.get(d.target.targetId);
   const item = sync.get(d.id);
@@ -162,15 +164,28 @@ function endDrag(apply) {
   placeItem(d.id, parent, d.target.where === 'before' ? i : i + 1);
 }
 
+// Start on the grip (any pointer), or with a mouse or pen anywhere on the name. On touch the name is
+// left alone, so a swipe still scrolls the list and a tap still opens.
 document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
   const grip = e.target.closest?.('.tree-grip');
-  if (!grip || e.button !== 0) return;
-  const row = grip.closest('.tree-row.folder, .tree-row.note');
+  const name = !grip && e.pointerType !== 'touch' ? e.target.closest?.('#listPane .tree-main') : null;
+  const handle = grip || name;
+  const row = handle?.closest('.tree-row.folder, .tree-row.note');
   if (!row) return;
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId);
+  e.preventDefault(); // no text selection while dragging; a click still opens
+  handle.setPointerCapture(e.pointerId);
   drag = { id: row.dataset.id, type: row.classList.contains('note') ? 'note' : 'folder', row, pointerId: e.pointerId, startY: e.clientY, y: e.clientY, active: false, target: null, frame: 0 };
 });
+// The browser's own link dragging would take over (and cancel ours): rows are moved by the code above.
+document.addEventListener('dragstart', (e) => { if (e.target.closest?.('#listPane .tree-row')) e.preventDefault(); });
+// After a real drag, the release must not also open the note or select the folder.
+document.addEventListener('click', (e) => {
+  if (!justDragged || !e.target.closest?.('#listPane .tree-row')) return;
+  justDragged = false;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
 document.addEventListener('pointermove', onMove);
 document.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointerId) endDrag(true); });
 document.addEventListener('pointercancel', () => endDrag(false));

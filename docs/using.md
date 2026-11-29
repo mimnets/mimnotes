@@ -9,7 +9,7 @@ Everything works offline and syncs when you are back online. If one note is edit
 Each page has **its own folders**: Notes folders only show in Notes, Links folders in Links, and so on. Journal has no folders.
 
 - **New folder**: the folder button on the page. The dialog has a **Create in** list: it starts at where you are (top level, the open folder, or the folder whose **⋯** you used), and you can pick any other folder or the top level. The folder button next to that list makes a new folder inside the one picked, without leaving the dialog (also when moving a secret from a note). **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
-- **Order**: drag a folder or a note by its grip (six dots). Drop a note on a folder to move it there. **Sort A–Z** goes back to alphabetical.
+- **Order and moving**: with a mouse, drag a folder or a note by its name; on a touch screen, by its grip (six dots, on the right). Drop near the top or bottom of a row to put it before or after; drop on the middle of a folder to put it inside. A note dropped on a folder moves there. **Sort A–Z** goes back to alphabetical.
 - Deleting a folder or note never deletes what is inside: it moves up one level.
 
 ## Notes
