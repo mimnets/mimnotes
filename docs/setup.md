@@ -70,6 +70,8 @@ Then `docker compose up -d --build --remove-orphans`.
 
 **Close port 3000** in the OCI console. Only 80 and 443 need to be open.
 
+**No domain or no public server?** Use [Kiri](kiri.md) instead of NPM: it gives a home computer or Raspberry Pi a public HTTPS link.
+
 **Cloudflare in front?** That works. Big files are uploaded in parts of 48 MB, below Cloudflare's 100 MB limit.
 
 Another proxy on the host (nginx, Caddy)? Forward to `http://127.0.0.1:3000` with the `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` headers.
@@ -96,12 +98,67 @@ Save both (password manager, or **Download both as a text file**), tick **I have
 
 Then connect [Google Drive](backups.md) and turn on [reminders](reminders.md).
 
-## Local development
+## Commands on each system
+
+The commands on these pages are written for a Linux server. Here are the same first steps for each system. You need Git and Docker: [Docker Engine](https://docs.docker.com/engine/install/) on Linux, [Docker Desktop](https://www.docker.com/products/docker-desktop/) on Mac and Windows (start it first). To try it on your own computer, also set `COOKIE_SECURE=false` in `.env`, then open `http://localhost:3000`.
+
+**Linux and Mac** (Terminal: bash or zsh):
 
 ```bash
-COOKIE_SECURE=false node server/server.js      # first visit shows the welcome screen
-# or: APP_PASSWORD=local-test-password COOKIE_SECURE=false node server/server.js
-# open http://localhost:3000
+git clone <this repo> mimnotes && cd mimnotes
+cp .env.example .env
+nano .env                       # Mac: or  open -e .env  (TextEdit)
+docker compose up -d --build
+curl http://127.0.0.1:3000/api/health      # prints {"ok":true}
 ```
+
+**Windows PowerShell** (it does not know `&&` or `nano`):
+
+```powershell
+git clone <this repo> mimnotes; cd mimnotes
+Copy-Item .env.example .env
+notepad .env
+docker compose up -d --build
+(Invoke-RestMethod http://127.0.0.1:3000/api/health).ok      # prints True
+```
+
+**Windows Command Prompt** (cmd):
+
+```bat
+git clone <this repo> mimnotes && cd mimnotes
+copy .env.example .env
+notepad .env
+docker compose up -d --build
+curl http://127.0.0.1:3000/api/health
+```
+
+**Translating other commands** from these pages:
+
+| Linux / Mac | PowerShell | Command Prompt |
+| --- | --- | --- |
+| `a && b` | `a; if ($?) { b }` | `a && b` |
+| `cp a b` | `Copy-Item a b` | `copy a b` |
+| `rm -f a` | `Remove-Item a -ErrorAction SilentlyContinue` | `del a` |
+| `nano .env` | `notepad .env` | `notepad .env` |
+| `curl -s URL` | `Invoke-RestMethod URL` | `curl -s URL` |
+| `NAME=value command` | `$env:NAME='value'; command` | `set "NAME=value" && command` |
+
+## Local development
+
+Without Docker (Node 24 or newer):
+
+```bash
+COOKIE_SECURE=false node server/server.js      # Linux / Mac; first visit shows the welcome screen
+```
+
+```powershell
+$env:COOKIE_SECURE='false'; node server/server.js      # PowerShell
+```
+
+```bat
+set "COOKIE_SECURE=false" && node server\server.js
+```
+
+Add `APP_PASSWORD=…` the same way to skip the welcome screen. Then open `http://localhost:3000`.
 
 No packages to install: Node's built-in SQLite, plus `marked`, `DOMPurify` and jsAvroPhonetic in `public/vendor`. Regenerate the icons with `node tools/make-icons.mjs`.
