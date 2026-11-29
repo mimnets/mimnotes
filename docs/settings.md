@@ -18,6 +18,7 @@ All optional. Change, then `docker compose up -d`.
 | `RCLONE_REMOTE` | `gdrive` | rclone remote name |
 | `RCLONE_DEST` | `mimnotes backup` | Folder in Google Drive |
 | `UPLOAD_EVERY` | `3600` | Seconds between uploads to Drive |
+| `RESTART_ON_RESTORE` | off | `1` lets **Restore…** restart the server outside Docker (only if something starts it again, like a service manager). In Docker this is automatic. |
 | `RESEND_API_KEY`, `REMINDER_EMAIL_TO`, `REMINDER_EMAIL_FROM` | | Email settings, if you prefer `.env` to the app |
 | `APP_URL` | | Link put in reminder emails |
 | `PUSH_CONTACT` | (your app's address) | Contact sent to push services, `mailto:you@example.com` |

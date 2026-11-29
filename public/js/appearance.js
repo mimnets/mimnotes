@@ -24,12 +24,12 @@ const CHOICES = {
   font: ['App font', Object.entries(FONTS).map(([k, [label]]) => [k, label])],
   read: ['Note font', [['serif', FONTS.serif[0]], ['app', 'Same as app'], ['keep', FONTS.keep[0]], ['readable', FONTS.readable[0]], ['mono', FONTS.mono[0]]]],
   write: ['Writing font', [['mono', FONTS.mono[0]], ['read', 'Same as note font']]],
-  width: ['Line width', [['640', 'Narrow'], ['760', 'Normal'], ['900', 'Wide']]],
+  width: ['Note width', [['640', 'Narrow'], ['760', 'Normal'], ['1000', 'Wide'], ['1240', 'Extra wide'], ['full', 'Full width']]],
 };
 
-const DEFAULT = { theme: 'auto', size: '100', font: 'keep', read: 'serif', write: 'mono', width: '760' };
+const DEFAULT = { theme: 'auto', size: '100', font: 'keep', read: 'serif', write: 'mono', width: '1000' };
 // Calm, low-glare reading: warm paper, a very legible font, bigger text, shorter lines, more air.
-const EASY = { theme: 'sepia', size: '112.5', font: 'readable', read: 'readable', write: 'read', width: '640' };
+const EASY = { theme: 'sepia', size: '112.5', font: 'readable', read: 'readable', write: 'read', width: '760' };
 
 function load() {
   try { return { ...DEFAULT, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...DEFAULT }; }
@@ -47,8 +47,9 @@ export function applyLook(look = load()) {
   root.style.setProperty('--font', app);
   root.style.setProperty('--read', read);
   root.style.setProperty('--write', valid('write') === 'read' ? read : FONTS.mono[1]);
-  root.style.setProperty('--note-width', `${valid('width')}px`);
-  root.style.setProperty('--read-leading', valid('width') === '640' ? '1.85' : '1.75');
+  const width = valid('width');
+  root.style.setProperty('--note-width', width === 'full' ? '100%' : `${width}px`);
+  root.style.setProperty('--read-leading', Number(width) <= 760 ? '1.85' : '1.75'); // short lines: a bit more air
   // Phone status bar colour: the device's light/dark pair, or this theme's paper colour for both.
   const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {

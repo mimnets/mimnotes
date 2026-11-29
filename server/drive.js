@@ -69,6 +69,27 @@ export class Drive {
     fs.writeFileSync(this.statusFile, JSON.stringify({ ...this.readStatus(), ...s }, null, 2));
   }
 
+  // The nightly snapshots in Drive (db/notes-YYYY-MM-DD.sqlite), newest first; null if not connected.
+  async listSnapshots() {
+    if (!this.available || !this.connected()) return null;
+    const r = await run(['lsjson', '--files-only', `${this.remote}:${this.dest}/db`], { timeout: 2 * 60 * 1000 });
+    if (r.code !== 0) throw new Error(`Could not list the backups in Google Drive: ${lastLines(r.out)}`);
+    let list;
+    try { list = JSON.parse(r.out); } catch { throw new Error('Google Drive gave an answer that could not be read.'); }
+    return list
+      .filter((f) => /^notes-\d{4}-\d{2}-\d{2}\.sqlite$/.test(f.Name))
+      .map((f) => ({ name: f.Name, size: f.Size, at: f.ModTime }))
+      .sort((a, b) => b.name.localeCompare(a.name));
+  }
+
+  // Downloads one snapshot from Drive to `toFile`.
+  async fetchSnapshot(name, toFile) {
+    if (!/^notes-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name)) throw new Error('Pick a backup from the list.');
+    if (!this.available || !this.connected()) throw new Error('Google Drive is not connected.');
+    const r = await run(['copyto', `${this.remote}:${this.dest}/db/${name}`, toFile], { timeout: 30 * 60 * 1000 });
+    if (r.code !== 0 || !fs.existsSync(toFile)) throw new Error(`Could not download ${name} from Google Drive: ${lastLines(r.out)}`);
+  }
+
   status() {
     const s = this.readStatus();
     return {

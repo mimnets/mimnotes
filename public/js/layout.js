@@ -34,7 +34,7 @@ $('#banglaBtn').addEventListener('mousedown', (e) => e.preventDefault()); // kee
 
 $('#banglaBtn').addEventListener('click', switchBangla);
 
-document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.lang-btn')) e.preventDefault(); });
+document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.lang-btn, .format-bar button')) e.preventDefault(); });
 
 showBangla();
 

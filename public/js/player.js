@@ -50,12 +50,35 @@ const clock = (s) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 };
 
+// Where each track was left, so it carries on from there (also after closing the app or playing
+// something else in between). A track that is played to the end starts from the beginning next
+// time; closing the player (×) forgets all of them.
+const POS_KEY = 'mimnotes.player.positions';
+let positions = {};
+try { positions = JSON.parse(localStorage.getItem(POS_KEY) || '{}') || {}; } catch { /* start again */ }
+// The place a track is about to jump to: until it has, currentTime still reads 0.
+let resumeAt = null;
+const placeNow = () => (resumeAt && resumeAt.id === current() ? resumeAt.pos : audio.currentTime || 0);
+
+function rememberPlace() {
+  const id = current();
+  if (!id) return;
+  const t = placeNow();
+  const nearEnd = Number.isFinite(audio.duration) && audio.duration > 0 && t > audio.duration - 5;
+  if (t > 5 && !nearEnd) positions[id] = Math.round(t);
+  else delete positions[id];
+  const ids = Object.keys(positions);
+  for (const old of ids.slice(0, Math.max(0, ids.length - 100))) delete positions[old]; // keep the last 100
+  localStorage.setItem(POS_KEY, JSON.stringify(positions));
+}
+
 let lastSave = 0;
 function save(force = false) {
-  if (!force && Date.now() - lastSave < 4000) return;
+  if (!force && Date.now() - lastSave < 2000) return;
   lastSave = Date.now();
   const { queue, index, shuffle, repeat, rate, volume, muted } = P;
-  localStorage.setItem(KEY, JSON.stringify({ queue, index, shuffle, repeat, rate, volume, muted, pos: audio.currentTime || 0 }));
+  localStorage.setItem(KEY, JSON.stringify({ queue, index, shuffle, repeat, rate, volume, muted, pos: placeNow() }));
+  rememberPlace();
 }
 
 const emit = () => playerEvents.dispatchEvent(new Event('track'));
@@ -66,9 +89,20 @@ function load(i, { play = true, pos = 0 } = {}) {
   P.index = i;
   const id = current();
   if (!id) return;
-  audio.src = fileUrl(id);
+  pos = pos || positions[id] || 0;
+  resumeAt = pos > 0 ? { id, pos } : null;
+  // #t= starts the download at that point; the seek below makes sure, once the length is known.
+  audio.src = pos > 0 ? `${fileUrl(id)}#t=${Math.floor(pos)}` : fileUrl(id);
   audio.playbackRate = P.rate;
-  if (pos) audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(pos, (audio.duration || pos) - 1); }, { once: true });
+  if (pos > 0) {
+    audio.addEventListener('loadedmetadata', () => {
+      if (current() !== id) return;
+      const end = Number.isFinite(audio.duration) ? audio.duration - 1 : pos;
+      if (Math.abs(audio.currentTime - pos) > 1) audio.currentTime = Math.max(0, Math.min(pos, end));
+      resumeAt = null;
+    }, { once: true });
+    if (play) toast(`Resuming "${titleOf(id)}" at ${clock(pos)}`);
+  }
   if (play) {
     plog('info', `playing "${titleOf(id)}" (${i + 1} of ${P.queue.length}${P.shuffle ? ', shuffle' : ''}${P.repeat !== 'off' ? `, repeat ${P.repeat}` : ''}; ${where()})`);
     tryPlay('track start');
@@ -169,6 +203,9 @@ export function stop(why = 'closed') {
   P.index = -1;
   P.open = false;
   P.history = [];
+  resumeAt = null;
+  positions = {}; // closing the player forgets where tracks were left
+  localStorage.removeItem(POS_KEY);
   save(true);
   render();
   emit();
@@ -177,7 +214,14 @@ export function stop(why = 'closed') {
 
 // ---------- events ----------
 
-audio.addEventListener('ended', () => next(true));
+audio.addEventListener('ended', () => {
+  const id = current();
+  if (id && positions[id] !== undefined) { delete positions[id]; localStorage.setItem(POS_KEY, JSON.stringify(positions)); }
+  next(true);
+});
+// Closing the app or switching away: write the exact place now (saves are otherwise every 2 s).
+window.addEventListener('pagehide', () => save(true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(true); });
 audio.addEventListener('play', () => { render(); emit(); });
 audio.addEventListener('pause', () => {
   // Not asked for here and not the end of a track: the system or the browser paused it.
@@ -200,7 +244,8 @@ document.addEventListener('visibilitychange', () => {
 });
 document.addEventListener('freeze', () => { if (current()) plog('warn', `the phone froze the app (${audio.paused ? 'paused' : 'was playing'})`); });
 document.addEventListener('resume', () => { if (current()) plog('info', `the app was woken up again (${audio.paused ? 'paused' : 'playing'})`); });
-audio.addEventListener('timeupdate', () => { updateTime(); save(); });
+audio.addEventListener('timeupdate', () => { if (!resumeAt) save(); updateTime(); });
+audio.addEventListener('seeked', () => save(true));
 audio.addEventListener('loadedmetadata', () => { updateTime(); positionState(); });
 audio.addEventListener('ratechange', positionState);
 audio.addEventListener('error', () => {

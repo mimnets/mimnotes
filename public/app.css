@@ -15,7 +15,7 @@
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
   --write: var(--mono);
-  --note-width: 760px;
+  --note-width: 1000px;
   --read-leading: 1.75;
   --read: Charter, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
   color-scheme: light dark;
@@ -300,7 +300,7 @@ a.link-rich:hover .link-title { color: var(--accent); }
 .shell.full-window { grid-template-columns: 1fr !important; grid-template-areas: "detail" !important; grid-template-rows: 1fr !important; }
 .shell.full-window .rail, .shell.full-window .list-pane { display: none !important; }
 .shell.full-window .detail-pane { display: block !important; grid-area: detail; }
-.shell.full-window .editor-body { width: min(900px, 100%); }
+.shell.full-window .editor-body { width: min(max(var(--note-width), 1100px), 100%); }
 .shell.full-window .editor-bar .back { display: inline-grid; }
 
 /* ---------- editor ---------- */
@@ -315,6 +315,21 @@ a.link-rich:hover .link-title { color: var(--accent); }
 .editor-bar .back { display: none; }
 .save-status { margin-right: auto; padding-left: 6px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools { display: flex; }
+/* Formatting bar: inside the note, above the text, staying in view under the top bar. */
+.format-bar {
+  position: sticky; top: var(--bar-h, 53px); z-index: 1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 0 -8px 10px; padding: 4px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(8px);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.fmt-group { display: flex; align-items: center; gap: 0; }
+.fmt-group + .fmt-group { padding-left: 6px; border-left: 1px solid var(--line); }
+.format-bar .icon-btn { width: 34px; height: 34px; min-width: 34px; }
+.format-bar .ic { width: 18px; height: 18px; }
+@media (max-width: 700px) {
+  .format-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -4px; }
+  .fmt-group { flex: none; }
+}
 .editor[data-mode="read"] .write-only { display: none; }
 .editor-body { width: min(var(--note-width), 100%); margin: 0 auto; padding: 28px 28px 80px; flex: 1; display: flex; flex-direction: column; }
 .editor-body .title-input, .editor-body .title-static {
@@ -328,6 +343,15 @@ a.link-rich:hover .link-title { color: var(--accent); }
 }
 .editor[data-mode="read"] .body-input { display: none; }
 .editor[data-mode="write"] .preview { display: none; }
+.write-area { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.split-btn.on { background: var(--accent-soft); color: var(--accent); }
+/* Side by side (wide note area only): text on the left, the formatted note on the right. */
+@container editor (min-width: 900px) {
+  .editor.split[data-mode="write"] .editor-body { width: min(max(var(--note-width), 1240px), 100%); }
+  .editor.split[data-mode="write"] .write-area { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+  .editor.split[data-mode="write"] .preview { display: block; padding-left: 28px; border-left: 1px solid var(--line); min-height: 60vh; }
+}
+@container editor (max-width: 899px) { .split-btn { display: none; } }
 .editor-body .title-input:focus { box-shadow: none; }
 
 /* ---------- rendered markdown ---------- */
@@ -475,6 +499,11 @@ dialog.sheet h2 { margin: 0 0 4px; font-size: 1.2rem; }
 dialog.sheet p { margin: 0; }
 .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-block: 1px solid var(--line); margin-bottom: 4px; }
 .menu-row .row-btns { display: flex; gap: 8px; flex-shrink: 0; }
+.restore-list { display: grid; gap: 4px; max-height: 52vh; overflow: auto; }
+.restore-list .group { margin: 10px 0 2px; }
+.restore-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.restore-row > .ic { width: 18px; height: 18px; color: var(--accent); flex: none; }
+.restore-what { display: grid; flex: 1; min-width: 0; }
 .menu-row .btn { white-space: nowrap; }
 
 .toast {

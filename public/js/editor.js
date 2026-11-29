@@ -52,6 +52,14 @@ export function renderDetail() {
         maxlength: 300,
         'aria-label': 'Title',
         oninput: queueSave,
+        // Tab or Enter in the title goes straight to the text, past the formatting bar.
+        onkeydown: (e) => {
+          if ((e.key !== 'Tab' && e.key !== 'Enter') || e.shiftKey || e.isComposing) return;
+          e.preventDefault();
+          const ta = $('#bodyInput');
+          ta?.focus();
+          ta?.setSelectionRange(0, 0);
+        },
       });
 
   const body = el('textarea', {
@@ -77,20 +85,10 @@ export function renderDetail() {
   const modeBtn = el('button', { class: 'btn small mode-btn', type: 'button', id: 'modeBtn', onclick: toggleMode });
 
   fill(detail, 
-    el('div', { class: 'editor', 'data-mode': startMode },
+    el('div', { class: `editor${splitOn() ? ' split' : ''}`, 'data-mode': startMode },
       el('div', { class: 'editor-bar' },
         el('a', { class: 'icon-btn back', href: `#/${isJournal ? 'journal' : 'notes'}`, 'aria-label': 'Back to list' }, icon('back')),
         status,
-        el('div', { class: 'tools write-only' },
-          el('button', { class: 'icon-btn lang-btn', type: 'button', 'data-lang': '', onclick: switchBangla }),
-          tool('heading', 'Heading', () => insertAtLineStart('## ')),
-          tool('task', 'To-do item', () => insertAtLineStart('- [ ] ')),
-          tool('link', 'Insert link', insertLink),
-          tool('attach', 'Add a file (picture, audio, PDF…)', attachFile),
-          tool('lock', 'Secret: move the selected text to Secrets, or insert one', () => moveSelectionToSecrets(
-            () => (state.editor?.id === id ? $('#bodyInput') : null),
-            () => { queueSave(); if (state.editor?.mode === 'read') setMode('read'); })),
-        ),
         // When the note area is narrow (phone, or a wide list), the buttons marked wide-only move into ⋯.
         isJournal ? wide(tool('bell', 'Add a reminder for this day', () => openReminder(null, item.day))) : null,
         isJournal ? null : wide(tool('subnote', 'Add a sub-note', () => { flushEditor(); newNote('', id); })),
@@ -103,10 +101,16 @@ export function renderDetail() {
       ),
       el('div', { class: 'editor-body' },
         isJournal ? null : el('div', { class: 'crumbs', id: 'crumbs' }),
-        titleNode, body, preview,
+        titleNode,
+        formatBar(tool, () => moveSelectionToSecrets(
+          () => (state.editor?.id === id ? $('#bodyInput') : null),
+          () => { queueSave(); if (state.editor?.mode === 'read') setMode('read'); })),
+        el('div', { class: 'write-area' }, body, preview),
         isJournal ? null : el('div', { class: 'subnotes', id: 'subnotes' })),
     ),
   );
+  const bar = detail.querySelector('.editor-bar');
+  new ResizeObserver(() => detail.querySelector('.editor')?.style.setProperty('--bar-h', `${bar.offsetHeight}px`)).observe(bar);
   setMode(startMode);
   renderEditorExtras();
   showBangla();
@@ -148,6 +152,34 @@ document.addEventListener('keydown', (e) => {
   toggleFullWindow();
 });
 
+// Side-by-side: while writing, the formatted note shows next to the text and follows the typing.
+// Only where the note area is wide enough (CSS); the choice is kept on this device.
+const splitOn = () => localStorage.getItem('mimnotes.split') === '1';
+let previewTimer = null;
+
+function livePreview() {
+  if (!splitOn() || state.editor?.mode !== 'write') return;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    const ta = $('#bodyInput');
+    if (ta && state.editor?.mode === 'write') renderMarkdown(ta.value || '*Nothing written yet.*', $('#preview'));
+  }, 200);
+}
+
+function splitButton() {
+  const on = splitOn();
+  const b = el('button', { class: `icon-btn split-btn${on ? ' on' : ''}`, type: 'button', title: 'Preview side by side', 'aria-label': 'Preview side by side', 'aria-pressed': String(on), onclick: () => {
+    const next = !splitOn();
+    localStorage.setItem('mimnotes.split', next ? '1' : '0');
+    $('.editor')?.classList.toggle('split', next);
+    b.classList.toggle('on', next);
+    b.setAttribute('aria-pressed', String(next));
+    if (next) livePreview();
+    $('#bodyInput')?.focus();
+  } }, icon('split'));
+  return b;
+}
+
 export function setMode(mode) {
   const ed = state.editor;
   if (!ed) return;
@@ -157,7 +189,7 @@ export function setMode(mode) {
   const btn = $('#modeBtn');
   fill(btn, icon(mode === 'read' ? 'edit' : 'eye'), el('span', { class: 'mode-label', text: mode === 'read' ? 'Edit' : 'Done' }));
   btn.setAttribute('aria-label', mode === 'read' ? 'Edit' : 'Done editing');
-  if (mode === 'read') {
+  if (mode === 'read' || splitOn()) {
     const text = $('#bodyInput').value;
     renderMarkdown(text || '*Nothing written yet.*', $('#preview'));
   }
@@ -189,6 +221,19 @@ function toggleMode() {
   if (next === 'write') $('#bodyInput').focus();
 }
 
+// While writing, a press outside the note (the list, the menu, the empty space beside the note)
+// saves it and shows it read. Not for presses in the note or its toolbar, in a dialog or popup the
+// note opened, on a scrollbar, or a selection that started in the note and ended outside.
+document.addEventListener('pointerdown', (e) => {
+  const ed = state.editor;
+  const t = e.target;
+  if (!ed || ed.mode !== 'write' || e.button > 0 || !(t instanceof Element) || !$('.editor')) return;
+  if (t.closest('.editor-body, .editor-bar, dialog, #toast, .player')) return;
+  if (e.offsetX > t.clientWidth || e.offsetY > t.clientHeight) return; // its scrollbar
+  flushEditor();
+  setMode('read');
+});
+
 function queueSave() {
   const ed = state.editor;
   if (!ed) return;
@@ -196,6 +241,7 @@ function queueSave() {
   $('#saveStatus').textContent = 'Saving…';
   clearTimeout(ed.saveTimer);
   ed.saveTimer = setTimeout(flushEditor, 500);
+  livePreview();
 }
 
 export function flushEditor() {
@@ -279,22 +325,135 @@ export function renderEditorExtras() {
   );
 }
 
+// ---------- formatting toolbar (inside the note, above the text) ----------
+
+// The formatting bar, shown while writing. Each button also undoes itself (bold on bold text makes
+// it plain again); Ctrl+B, Ctrl+I, Ctrl+K and Ctrl+E do the same as their buttons.
+function formatBar(tool, secret) {
+  const group = (...kids) => el('div', { class: 'fmt-group' }, ...kids);
+  return el('div', { class: 'format-bar write-only', role: 'toolbar', 'aria-label': 'Formatting' },
+    group(
+      tool('heading', 'Heading (press again for a smaller one)', cycleHeading),
+      tool('bold', 'Bold (Ctrl+B)', () => wrapSel('**', '**', 'bold text')),
+      tool('italic', 'Italic (Ctrl+I)', () => wrapSel('_', '_', 'italic text')),
+      tool('strike', 'Strikethrough', () => wrapSel('~~', '~~', 'text'))),
+    group(
+      tool('list', 'Bullet list', () => prefixLines('ul')),
+      tool('ol', 'Numbered list', () => prefixLines('ol')),
+      tool('task', 'Checklist', () => prefixLines('task')),
+      tool('quote', 'Quote', () => prefixLines('quote'))),
+    group(
+      tool('code', 'Code (Ctrl+E)', () => wrapSel('`', '`', 'code')),
+      tool('codeblock', 'Code block (for commands)', codeBlock),
+      tool('link', 'Link (Ctrl+K)', insertLink),
+      tool('table', 'Table', () => insertBlock('| Column 1 | Column 2 |\n| --- | --- |\n|  |  |')),
+      tool('divider', 'Divider line', () => insertBlock('---')),
+      splitButton()),
+    group(
+      tool('attach', 'Add a file (picture, audio, PDF…)', attachFile),
+      tool('lock', 'Secret: move the selected text to Secrets, or insert one', secret),
+      el('button', { class: 'icon-btn lang-btn', type: 'button', 'data-lang': '', onclick: switchBangla })));
+}
+
+// Typing through the browser keeps Ctrl+Z working for toolbar changes.
+function replaceRange(ta, text, from, to) {
+  ta.focus();
+  ta.setSelectionRange(from, to);
+  if (!document.execCommand('insertText', false, text)) ta.setRangeText(text, from, to, 'end');
+  queueSave();
+}
+
+// Puts `before`/`after` around the selection (or a placeholder, selected so you can type over it).
+// If they are already there, takes them away.
+function wrapSel(before, after, placeholder) {
+  const ta = $('#bodyInput');
+  if (!ta) return;
+  const v = ta.value;
+  const [s, e] = [ta.selectionStart, ta.selectionEnd];
+  const sel = v.slice(s, e);
+  if (v.slice(s - before.length, s) === before && v.slice(e, e + after.length) === after) {
+    replaceRange(ta, sel, s - before.length, e + after.length);
+    return ta.setSelectionRange(s - before.length, s - before.length + sel.length);
+  }
+  if (sel.length >= before.length + after.length && sel.startsWith(before) && sel.endsWith(after)) {
+    const inner = sel.slice(before.length, sel.length - after.length);
+    replaceRange(ta, inner, s, e);
+    return ta.setSelectionRange(s, s + inner.length);
+  }
+  const inner = sel || placeholder;
+  replaceRange(ta, before + inner + after, s, e);
+  ta.setSelectionRange(s + before.length, s + before.length + inner.length);
+}
+
+// The whole lines the selection touches.
+function selectedLines(ta) {
+  const v = ta.value;
+  const start = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+  const last = ta.selectionEnd > ta.selectionStart && v[ta.selectionEnd - 1] === '\n' ? ta.selectionEnd - 1 : ta.selectionEnd;
+  let end = v.indexOf('\n', last);
+  if (end < 0) end = v.length;
+  return { start, end, lines: v.slice(start, end).split('\n') };
+}
+
+const LINE_MARK = /^(\s*)([-*+] \[[ xX]\] |[-*+] |\d+[.)] |> ?)/;
+const IS = { ul: /^\s*[-*+] (?!\[[ xX]\] )/, ol: /^\s*\d+[.)] /, task: /^\s*[-*+] \[[ xX]\] /, quote: /^\s*>/ };
+
+// Bullet, numbered, checklist or quote on every selected line; again takes it off. Switching
+// from one kind to another replaces the old mark.
+function prefixLines(kind) {
+  const ta = $('#bodyInput');
+  if (!ta) return;
+  const { start, end, lines } = selectedLines(ta);
+  const filled = lines.filter((l) => l.trim());
+  const on = filled.length > 0 && filled.every((l) => IS[kind].test(l));
+  let n = 0;
+  const out = lines.map((l) => {
+    if (!l.trim() && lines.length > 1) return l;
+    const bare = l.replace(LINE_MARK, '$1');
+    if (on) return bare;
+    const [, indent, rest] = bare.match(/^(\s*)([\s\S]*)$/);
+    const mark = kind === 'ul' ? '- ' : kind === 'ol' ? `${++n}. ` : kind === 'task' ? '- [ ] ' : '> ';
+    return indent + mark + rest;
+  }).join('\n');
+  replaceRange(ta, out, start, end);
+  if (lines.length > 1) ta.setSelectionRange(start, start + out.length);
+}
+
+// Heading: none → big → medium → small → none, on the line with the cursor.
+function cycleHeading() {
+  const ta = $('#bodyInput');
+  if (!ta) return;
+  const { start, end, lines } = selectedLines(ta);
+  const line = lines.join('\n');
+  const level = (line.match(/^(#{1,6}) /)?.[1] || '').length;
+  const bare = line.replace(/^#{1,6} /, '');
+  const next = level === 0 ? 1 : level >= 3 ? 0 : level + 1;
+  const out = next ? `${'#'.repeat(next)} ${bare}` : bare;
+  replaceRange(ta, out, start, end);
+}
+
+// Code block around the selected lines (or an empty one to type a command into).
+function codeBlock() {
+  const ta = $('#bodyInput');
+  if (!ta) return;
+  if (ta.selectionStart === ta.selectionEnd) {
+    insertBlock('```\n\n```');
+    const p = ta.value.lastIndexOf('\n```', ta.selectionStart);
+    if (p >= 0) ta.setSelectionRange(p, p);
+    return;
+  }
+  const { start, end, lines } = selectedLines(ta);
+  const text = lines.join('\n');
+  const m = text.match(/^```[^\n]*\n([\s\S]*)\n```$/);
+  replaceRange(ta, m ? m[1] : `\`\`\`\n${text}\n\`\`\``, start, end);
+}
+
 function insertText(text, selectFrom, selectTo) {
   const ta = $('#bodyInput');
   ta.focus();
   const start = ta.selectionStart;
   ta.setRangeText(text, start, ta.selectionEnd, 'end');
   if (selectFrom !== undefined) ta.setSelectionRange(start + selectFrom, start + selectTo);
-  queueSave();
-}
-
-function insertAtLineStart(prefix) {
-  const ta = $('#bodyInput');
-  ta.focus();
-  const pos = ta.selectionStart;
-  const lineStart = ta.value.lastIndexOf('\n', pos - 1) + 1;
-  ta.setRangeText(prefix, lineStart, lineStart, 'end');
-  ta.setSelectionRange(pos + prefix.length, pos + prefix.length);
   queueSave();
 }
 
@@ -371,6 +530,11 @@ function editorKeys(e) {
     e.preventDefault();
     flushEditor();
     sync.sync();
+  }
+  const keys = { b: () => wrapSel('**', '**', 'bold text'), i: () => wrapSel('_', '_', 'italic text'), k: insertLink, e: () => wrapSel('`', '`', 'code') };
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && keys[e.key.toLowerCase()]) {
+    e.preventDefault();
+    return keys[e.key.toLowerCase()]();
   }
   // Continue lists on Enter.
   if (e.key === 'Enter' && !e.shiftKey) {

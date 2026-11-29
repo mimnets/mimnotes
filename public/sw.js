@@ -1,5 +1,5 @@
 // Service worker: keeps the app itself available offline. Notes are stored by the app in IndexedDB.
-const CACHE = 'mimnotes-shell-v33';
+const CACHE = 'mimnotes-shell-v39';
 const SHELL = [
   '/',
   '/index.html',
@@ -17,6 +17,7 @@ const SHELL = [
   '/js/secrets.js',
   '/js/secretref.js',
   '/js/appearance.js',
+  '/js/restore.js',
   '/js/login.js',
   '/js/menu.js',
   '/js/drive.js',

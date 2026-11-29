@@ -27,6 +27,19 @@ A server with an empty database never uploads, so it cannot overwrite good copie
 
 ## Restore from a backup
 
+**In the app: ⋯ → Backup → Restore…** lists the backups in Google Drive and on the server. Pick one and confirm twice. The server:
+
+1. downloads it (from Drive) and checks it is a sound mimnotes backup with data in it;
+2. saves the current data first (`data/restore/before-restore-….sqlite`, the last 5 kept). It is listed under **Saved before a restore**, so you can undo;
+3. restarts and puts the backup in place. Everyone stays signed in, and reminders already sent are not sent again;
+4. every device then downloads everything again.
+
+Changes this device had not sent yet are sent first, so they are in the saved copy. Files deleted more than 30 days before the backup no longer have their bytes on the server; they show as missing.
+
+The server restarts by itself in Docker (`restart: unless-stopped`). Run without Docker, it asks you to restart it.
+
+**By hand** (when the app does not start):
+
 ```bash
 docker compose stop mimnotes
 rm -f data/notes.sqlite data/notes.sqlite-wal data/notes.sqlite-shm

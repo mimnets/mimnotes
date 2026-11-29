@@ -12,6 +12,7 @@ import { Reminders } from './reminders.js';
 import { Push } from './push.js';
 import { Files } from './files.js';
 import { LEVELS, Logs, splitLevel } from './logs.js';
+import { applyPendingRestore, Restore } from './restore.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -105,6 +106,8 @@ log('Server starting');
 pw = loadPassword();
 // rclone looks for its settings here.
 process.env.RCLONE_CONFIG = path.join(RCLONE_DIR, 'rclone.conf');
+// A restore chosen in the app (restore.js) is put in place here, before the database is opened.
+const restored = applyPendingRestore(DATA_DIR, log);
 const store = openDb(path.join(DATA_DIR, 'notes.sqlite'));
 
 // Restored or swapped database? data/sync-state.json remembers the newest change number this server
@@ -117,7 +120,8 @@ let syncEpoch = store.epoch();
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(SYNC_STATE, 'utf8')); } catch { /* first start with this version, or a new server */ }
   const seq = store.curSeq();
-  const why = !syncEpoch ? 'no sync epoch yet'
+  const why = restored ? `a backup was restored (${restored.name || 'from the app'})`
+    : !syncEpoch ? 'no sync epoch yet'
     : !saved ? 'no sync-state.json (new server, or first start of this version)'
     : saved.epoch !== syncEpoch ? 'a different database file'
     : seq < saved.seq ? `the database went back from change ${saved.seq} to ${seq}`
@@ -150,6 +154,9 @@ const drive = new Drive({
   removedFileList: () => files.driveRemovedList(),
   log,
 });
+const restore = new Restore({ dataDir: DATA_DIR, backupDir: BACKUP_DIR, store, drive, log });
+// In Docker (restart: unless-stopped) the server can restart itself to finish a restore.
+const CAN_RESTART = fs.existsSync('/.dockerenv') || env.RESTART_ON_RESTORE === '1';
 
 // ---------- helpers ----------
 
@@ -450,6 +457,23 @@ async function api(req, res, url) {
       const result = store.remove(id, url.searchParams.get('baseVersion'));
       return result.conflict ? send(res, 409, { error: 'Changed on another device', item: result.conflict }) : send(res, 200, result);
     }
+  }
+
+  // Restore a backup from the app: list what can be restored, or prepare one and restart (restore.js).
+  if (route === '/restore' && method === 'GET') {
+    try { return send(res, 200, { ...(await restore.list()), canRestart: CAN_RESTART }); } catch (err) { return fail(res, 500, err.message); }
+  }
+  if (route === '/restore' && method === 'POST') {
+    let result;
+    try {
+      const body = await readJson(req, 4096);
+      result = await restore.prepare(String(body.source || ''), String(body.name || ''));
+    } catch (err) {
+      return fail(res, 422, err.message);
+    }
+    send(res, 200, { ok: true, ...result, restarting: CAN_RESTART });
+    if (CAN_RESTART) setTimeout(() => { log('Restarting to apply the restore'); process.exit(0); }, 500);
+    return;
   }
 
   if (route === '/backup' && method === 'POST') {

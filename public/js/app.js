@@ -23,6 +23,7 @@ import { takeSynced } from './appearance.js';
 import './reorder.js';
 import './trash.js';
 import './logview.js';
+import './restore.js';
 import { devlog } from './devlog.js';
 
 function parseRoute() {
@@ -152,10 +153,12 @@ sync.addEventListener('change', (e) => {
   if (state.route.id && e.detail.ids.includes(state.route.id)) fixAddress();
   if (!e.detail.remote) return;
   const ed = state.editor;
-  if (ed && e.detail.ids.includes(ed.id) && !ed.dirty) {
+  // After everything was downloaded again (a restored backup), the open item may not exist any more.
+  const goneAfterReload = ed && e.detail.all && !ed.draft && !sync.get(ed.id);
+  if (ed && (e.detail.ids.includes(ed.id) || goneAfterReload) && !ed.dirty) {
     const item = sync.get(ed.id);
     if (!item) {
-      toast('This item was deleted on another device.');
+      toast(goneAfterReload ? 'This note is not in the restored data.' : 'This item was deleted on another device.');
       state.editor = null;
       return go(state.route.tab, null, true);
     }

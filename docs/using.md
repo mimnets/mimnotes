@@ -17,12 +17,13 @@ Each page has **its own folders**: Notes folders only show in Notes, Links folde
 - **Sub-notes**: **⋯ → Add a sub-note**. A note with sub-notes opens like a folder.
 - **Folder path** above the title (**Notes / Work / Keys**): click a folder to go to it (it is selected, so new notes go there, and shown in the list); **Notes** goes to the top level.
 - **Move**: **⋯ → Move…**, or the **Move** link above the title.
-- **Double-click** a note to edit it. **Full window** hides everything else (`Esc` to leave).
+- **Double-click** a note to edit it. Clicking outside the note (the list, the space beside it) saves it and shows it read. **Full window** hides everything else (`Esc` to leave).
+- **Formatting bar** above the text while editing: heading (press again for smaller), bold, italic, strikethrough, bullet / numbered / checklist, quote, code, code block, link, table, divider, file, secret and Bangla typing. Press a button again to take it off; `Ctrl+Z` undoes. **Preview side by side** (last button, wide screens) shows the formatted note next to the text while you type. `Tab` or `Enter` in the title jumps to the text. Shortcuts: `Ctrl+B` bold, `Ctrl+I` italic, `Ctrl+K` link, `Ctrl+E` code.
 - **Files in a note**: the 📎 button picks a file from Files or uploads one. You can also paste a screenshot or drop files into the text. Pictures show in the note, audio plays in the player, PDFs open in a tab. New uploads go to Files → *From notes*.
 
 ## Appearance
 
-**⋯ → Appearance**: theme (same as device, light, **sepia**, dark), text size, app font, note font, writing font and line width. **Keep-style (Roboto)** is the default app font, like Google Keep. **Easy on the eyes** sets sepia, an easy-to-read font, larger text and shorter lines in one tap; **Reset** goes back.
+**⋯ → Appearance**: theme (same as device, light, **sepia**, dark), text size, app font, note font, writing font and note width (Narrow to Full width; **Wide** is the default). **Keep-style (Roboto)** is the default app font, like Google Keep. **Easy on the eyes** sets sepia, an easy-to-read font, larger text and shorter lines in one tap; **Reset** goes back.
 
 Appearance is saved with your notes, so every device gets the same look and it is in the backups.
 
@@ -39,6 +40,7 @@ Notes (list), Links, Files and Secrets each have **List · Grid · Table** butto
 - **Browse like folders on a computer**: the top shows folders and the files not in a folder. Click a folder to go in; the path bar (**Files › Music › Queen**) takes you back. In List view, ▸ opens a folder in place.
 - **Upload**: the **Upload** button, **Upload folder**, or drop files and folders on the page. They go into the folder you are in. Big files go up in parts and continue after a dropped connection.
 - **Audio player**: play, queue, shuffle, repeat, speed, ±10 s, lock-screen and headphone buttons. **Play all** in a folder includes its sub-folders.
+- **Carries on where you left off**: each track remembers its place on this device, also after closing the app or playing something else in between. A track played to the end starts from the beginning; **×** (stop and clear the queue) forgets all places.
 - **Media**: thumbnails in the grid; tap for the full-screen viewer (← / → or swipe).
 - SVG, HEIC, MKV and similar are offered as downloads only.
 - Files are kept on the server in `data/files/`. Google Drive gets all of them **except videos**.
