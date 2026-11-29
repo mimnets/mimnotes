@@ -209,7 +209,7 @@ export class Backup {
   run() {
     if (this.running) throw new Error('A backup is already running');
     // A new, empty database (e.g. a new server before the data was copied in) must never replace a good backup.
-    if (this.store.itemCount() === 0) throw new Error('Nothing to back up: the database is empty. Copy your data in first (README: Move to a new server).');
+    if (this.store.itemCount() === 0) throw new Error('Nothing to back up: the database is empty. Copy your data in first (docs/backups.md: Move to a new server).');
     this.running = true;
     try {
       const day = localDay();

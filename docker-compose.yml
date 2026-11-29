@@ -13,7 +13,7 @@ services:
       TZ: ${TZ:-UTC}
     ports:
       # Only reachable from the server itself: browsers come in through your HTTPS proxy
-      # (Nginx Proxy Manager etc.). See README "Put it behind HTTPS".
+      # (Nginx Proxy Manager etc.). See docs/setup.md, "HTTPS with Nginx Proxy Manager".
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
     volumes:
       - ./data:/data

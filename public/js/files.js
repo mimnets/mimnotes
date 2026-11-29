@@ -434,84 +434,163 @@ function finished() {
   if (state.route.tab === 'files') renderFiles();
 }
 
-// One file to the server. Resolves with the new file item (already on this device); rejects with an Error
-// whose message can be shown (err.aborted when cancelled). Used by the Files page and by notes (attach.js).
-export function putFile(file, parent = '', onProgress = null, onXhr = null) {
+// Files up to PART go up in one request; bigger ones in parts of PART, because Cloudflare (free plan)
+// refuses any request over 100 MB. A part that fails (dropped connection, proxy timeout) is tried again
+// up to 5 times, after asking the server how far it got; going offline waits for the connection.
+const PART = 48 * 1048576;
+const RETRY_WAIT = [2, 5, 10, 20, 30]; // seconds before try 2…6 of a part
+
+// One request with the file (or a part of it). Resolves { status, data } (status 0 = no answer);
+// rejects only when cancelled.
+function sendBody(url, body, { onProgress, onSent, setXhr }) {
   return new Promise((resolve, reject) => {
-    if (file.size > maxMb * 1048576) return reject(new Error(`Larger than ${maxMb} MB`));
-    if (!file.size) return reject(new Error('The file is empty'));
-    const id = newId();
     const xhr = new XMLHttpRequest();
-    onXhr?.(xhr);
-    xhr.open('PUT', `/api/files/${id}?name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`);
+    setXhr(xhr);
+    xhr.open('PUT', url);
     xhr.setRequestHeader('X-Notes-App', '1');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    // The log (⋯ → Logs): big uploads from start to end, a stall (no progress for 30 s), a long wait for
-    // the server's answer after everything was sent (a proxy holding the file), and every failure.
-    const big = file.size >= 10 * 1048576;
-    const t0 = Date.now();
-    let loaded = 0;
-    let lastMove = t0;
-    let sentAt = 0;
-    let stalled = false;
-    let waited = false;
-    const pct = () => Math.floor((loaded / file.size) * 100);
-    if (big) devlog('info', `Upload started: ${file.name} (${mb(file.size)})`);
-    const watch = setInterval(() => {
-      const now = Date.now();
-      if (!sentAt && !stalled && now - lastMove >= 30_000) {
-        stalled = true;
-        devlog('warn', `Upload of ${file.name} has not moved for ${secs(now - lastMove)}, at ${pct()} % (${mb(loaded)} of ${mb(file.size)})${navigator.onLine ? '' : '; this device is offline'}`);
-      }
-      if (sentAt && !waited && now - sentAt >= 30_000) {
-        waited = true;
-        devlog('warn', `Upload of ${file.name}: everything was sent ${secs(now - sentAt)} ago, still waiting for the server's answer (a proxy may be holding the file before passing it on)`);
-      }
-    }, 5000);
-    const fail = (msg, status) => {
-      clearInterval(watch);
-      const hint = status === 0 ? ' — the connection closed before the server answered (network dropped, or a proxy closed it)'
-        : status === 413 ? ' — the server or its proxy refused the size (Nginx Proxy Manager: client_max_body_size)'
-          : status === 502 || status === 504 ? ' — the proxy got no answer from the app in time (proxy timeout, or the app restarted)'
-            : '';
-      devlog('error', `Upload of ${file.name} (${mb(file.size)}) failed at ${pct()} % after ${secs(Date.now() - t0)}: ${msg}${status ? ` (HTTP ${status})` : ''}${hint}`);
-    };
-    xhr.upload.onprogress = (e) => {
-      loaded = e.loaded;
-      lastMove = Date.now();
-      if (stalled) {
-        stalled = false;
-        devlog('info', `Upload of ${file.name} is moving again, at ${pct()} %`);
-      }
-      onProgress?.(e.loaded);
-    };
-    xhr.upload.onload = () => { sentAt = Date.now(); loaded = file.size; };
-    xhr.onload = async () => {
-      clearInterval(watch);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.upload.onload = onSent;
+    xhr.onload = () => {
       let data = null;
-      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
-      if (xhr.status === 200 && data?.item) {
-        await sync.storeServer(data.item);
-        sync.emit('change', { ids: [data.item.id], remote: true });
-        sync.schedulePush(500);
-        const { kind, view } = data.item.meta || {};
-        if (view && (kind === 'image' || kind === 'video')) thumbFromFile(data.item.id, file, kind); // in the background
-        if (big) devlog('info', `Uploaded ${file.name} (${mb(file.size)}) in ${secs(Date.now() - t0)}${sentAt && Date.now() - sentAt > 5000 ? `; the server answered ${secs(Date.now() - sentAt)} after it was all sent` : ''}`);
-        resolve(data.item);
-      } else {
-        const msg = xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`;
-        fail(msg, xhr.status);
-        reject(new Error(msg));
-      }
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON (a proxy's error page) */ }
+      resolve({ status: xhr.status, data });
     };
-    xhr.onerror = () => { fail('no connection to the server', 0); reject(new Error('Upload failed: no connection to the server')); };
-    xhr.onabort = () => {
-      clearInterval(watch);
-      devlog('info', `Upload of ${file.name} cancelled at ${pct()} %`);
-      reject(Object.assign(new Error('Cancelled'), { aborted: true }));
-    };
-    xhr.send(file);
+    xhr.onerror = () => resolve({ status: 0, data: null });
+    xhr.onabort = () => reject(Object.assign(new Error('Cancelled'), { aborted: true }));
+    xhr.send(body);
   });
+}
+
+const failText = (status, data) => (status === 413 ? (data?.error || 'Too large for the server or its proxy (see docs/troubleshooting.md, or ⋯ → Logs)') : data?.error || (status ? `Upload failed (${status})` : 'Upload failed: no connection to the server'));
+
+// One file to the server. Resolves with the new file item (already on this device); rejects with an Error
+// whose message can be shown (err.aborted when cancelled). Used by the Files page and by notes (attach.js).
+// onXhr gets an object whose abort() cancels the upload (all parts).
+export async function putFile(file, parent = '', onProgress = null, onXhr = null) {
+  if (file.size > maxMb * 1048576) throw new Error(`Larger than ${maxMb} MB`);
+  if (!file.size) throw new Error('The file is empty');
+  const id = newId();
+  const of = file.size > PART ? Math.ceil(file.size / PART) : 1;
+  let current = null;
+  let cancelled = false;
+  let wake = null; // ends a wait between tries early (cancel)
+  onXhr?.({ abort() { cancelled = true; current?.abort(); wake?.(); } });
+  const stopIfCancelled = () => { if (cancelled) throw Object.assign(new Error('Cancelled'), { aborted: true }); };
+
+  // The log (⋯ → Logs): big uploads from start to end, a stall (no progress for 30 s), a long wait for the
+  // server's answer after a request was all sent (a proxy holding it), tries again, and every failure.
+  const big = file.size >= 10 * 1048576;
+  const t0 = Date.now();
+  let done = 0; // bytes of the parts that arrived
+  let loaded = 0; // bytes sent so far, in all
+  let lastMove = t0;
+  let sentAt = 0;
+  let stalled = false;
+  let waited = false;
+  const pct = () => Math.floor((loaded / file.size) * 100);
+  if (big) devlog('info', `Upload started: ${file.name} (${mb(file.size)}${of > 1 ? `, in ${of} parts of ${mb(PART)}` : ''})`);
+  const watch = setInterval(() => {
+    const now = Date.now();
+    if (!sentAt && !stalled && now - lastMove >= 30_000) {
+      stalled = true;
+      devlog('warn', `Upload of ${file.name} has not moved for ${secs(now - lastMove)}, at ${pct()} % (${mb(loaded)} of ${mb(file.size)})${navigator.onLine ? '' : '; this device is offline'}`);
+    }
+    if (sentAt && !waited && now - sentAt >= 30_000) {
+      waited = true;
+      devlog('warn', `Upload of ${file.name}: ${of > 1 ? 'a part' : 'everything'} was sent ${secs(now - sentAt)} ago, still waiting for the server's answer (a proxy may be holding it before passing it on)`);
+    }
+  }, 5000);
+  const hooks = {
+    onProgress: (n) => {
+      loaded = done + n;
+      lastMove = Date.now();
+      if (stalled) { stalled = false; devlog('info', `Upload of ${file.name} is moving again, at ${pct()} %`); }
+      onProgress?.(loaded);
+    },
+    onSent: () => { sentAt = Date.now(); waited = false; },
+    setXhr: (x) => { current = x; sentAt = 0; },
+  };
+  const fail = (status, data) => {
+    const msg = failText(status, data);
+    const hint = status === 0 ? ' — the connection closed before the server answered (network dropped, or a proxy closed it)'
+      : status === 413 ? ' — the server or its proxy refused the size (Nginx Proxy Manager: client_max_body_size; Cloudflare refuses over 100 MB)'
+        : status === 502 || status === 504 ? ' — the proxy got no answer from the app in time (proxy timeout, or the app restarted)'
+          : '';
+    devlog('error', `Upload of ${file.name} (${mb(file.size)}) failed at ${pct()} % after ${secs(Date.now() - t0)}: ${msg}${status ? ` (HTTP ${status})` : ''}${hint}`);
+    return new Error(msg);
+  };
+  const finish = async (item) => {
+    await sync.storeServer(item);
+    sync.emit('change', { ids: [item.id], remote: true });
+    sync.schedulePush(500);
+    const { kind, view } = item.meta || {};
+    if (view && (kind === 'image' || kind === 'video')) thumbFromFile(item.id, file, kind); // in the background
+    if (big) devlog('info', `Uploaded ${file.name} (${mb(file.size)}) in ${secs(Date.now() - t0)}${of > 1 ? ` (${of} parts)` : ''}`);
+    return item;
+  };
+  const q = `name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`;
+
+  try {
+    if (of === 1) {
+      const { status, data } = await sendBody(`/api/files/${id}?${q}`, file, hooks);
+      if (status === 200 && data?.item) return await finish(data.item);
+      throw fail(status, data);
+    }
+    let n = 0;
+    let tries = 0;
+    while (n < of) {
+      stopIfCancelled();
+      const body = file.slice(n * PART, Math.min(file.size, (n + 1) * PART));
+      const { status, data } = await sendBody(`/api/files/${id}/part?n=${n}&of=${of}&size=${file.size}&${q}`, body, hooks);
+      if (status === 200 && data?.item) return await finish(data.item);
+      if (status === 200 && Number.isInteger(data?.next)) {
+        n = data.next;
+        done = data.bytes ?? n * PART;
+        loaded = done;
+        tries = 0;
+        continue;
+      }
+      // Worth another try: no answer, a proxy error, or "send part N first" (409).
+      const retry = status === 0 || status === 409 || status === 408 || status === 429 || status >= 500;
+      if (!retry || tries >= RETRY_WAIT.length) throw fail(status, data);
+      const wait = RETRY_WAIT[tries++];
+      devlog('warn', `Upload of ${file.name}: part ${n + 1} of ${of} did not get through (${status ? `HTTP ${status}` : 'no answer'}${data?.error ? `: ${data.error}` : ''}); trying again in ${wait} s (try ${tries + 1} of ${RETRY_WAIT.length + 1})`);
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, wait * 1000);
+        wake = () => { clearTimeout(t); resolve(); };
+      });
+      wake = null;
+      stopIfCancelled();
+      if (!navigator.onLine) { // wait for the connection (or a cancel)
+        devlog('info', `Upload of ${file.name}: waiting for the connection to come back`);
+        await new Promise((resolve) => {
+          const on = () => { window.removeEventListener('online', on); resolve(); };
+          window.addEventListener('online', on);
+          wake = on;
+        });
+        wake = null;
+        stopIfCancelled();
+      }
+      // Where should it carry on? The part may have arrived even though its answer was lost.
+      try {
+        const r = await fetch(`/api/files/${encodeURIComponent(id)}/part`, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Notes-App': '1' } });
+        const st = r.ok ? await r.json() : null;
+        if (st?.done && st.item) return await finish(st.item);
+        if (Number.isInteger(st?.next)) { n = st.next; done = st.bytes ?? n * PART; loaded = done; }
+      } catch { /* no answer: try the same part again */ }
+    }
+    throw fail(0, null);
+  } catch (err) {
+    if (err.aborted) {
+      devlog('info', `Upload of ${file.name} cancelled at ${pct()} %`);
+      // The parts that already arrived are removed on the server now (else after a day).
+      if (of > 1) fetch(`/api/files/${encodeURIComponent(id)}/part`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-Notes-App': '1' } }).catch(() => {});
+    }
+    throw err;
+  } finally {
+    clearInterval(watch);
+  }
 }
 
 async function send(key, u) {

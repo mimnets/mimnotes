@@ -376,6 +376,17 @@ async function api(req, res, url) {
     }
     if (method === 'GET' || method === 'HEAD') return files.serve(req, res, id, { download: url.searchParams.has('dl'), securityHeaders: SECURITY_HEADERS });
   }
+  // Big files in parts (Cloudflare refuses requests over 100 MB): see files.js receivePart.
+  const pm = route.match(/^\/files\/([^/]+)\/part$/);
+  if (pm) {
+    const id = decodeURIComponent(pm[1]);
+    if (method === 'PUT') return send(res, 200, await files.receivePart(req, id, url.searchParams));
+    if (method === 'GET') return send(res, 200, files.partStatus(id));
+    if (method === 'DELETE') { // cancelled: the parts that arrived are removed now
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(id)) files.dropParts(id);
+      return send(res, 200, { ok: true });
+    }
+  }
   const tm = route.match(/^\/files\/([^/]+)\/thumb$/);
   if (tm) {
     const id = decodeURIComponent(tm[1]);
@@ -583,7 +594,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     if (err instanceof ValidationError || err.status) {
       // Refused requests are worth seeing in the log too (a too-large or cut-off upload, a bad item).
-      if (!/^\/api\/(items|changes)/.test(url.pathname) || err.status >= 413) log(`${req.method} ${url.pathname.slice(0, 160)} refused (${err.status || 400}): ${err.message}`);
+      if ((!/^\/api\/(items|changes)/.test(url.pathname) || err.status >= 413) && !(err.status === 409 && /\/part$/.test(url.pathname))) log(`${req.method} ${url.pathname.slice(0, 160)} refused (${err.status || 400}): ${err.message}`);
       return fail(res, err.status || 400, err.message);
     }
     // A request the other side closed (a cancelled or dropped upload) is already in the log, in words.

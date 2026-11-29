@@ -14,6 +14,10 @@ const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const DAY = 24 * 3600 * 1000;
 const KEEP_DELETED_DAYS = 30;
 const MAX_THUMB = 400 * 1024;
+// Big files come in parts of at most this size: Cloudflare (free plan) refuses requests over 100 MB.
+const MAX_PART = 64 * 1048576;
+const mbText = (n) => `${(n / 1048576).toFixed(1)} MB`;
+const closedText = 'the connection closed (cancelled in the browser, network dropped, or a proxy timeout)';
 
 // Thumbnails (small pictures for the Media grid and for pictures in notes) are made by the browser,
 // which can decode every picture and video it shows (the server has no image library), and stored in
@@ -174,6 +178,114 @@ export class Files {
     try {
       const result = this.store.put(id, { type: 'file', title: fileName, parent: parent || '' }, 0, { size, ext, kind: kindOf(ext), view: !!INLINE[ext] });
       this.log(`[info] File uploaded: ${fileName} (${size >= 1048576 ? mb(size) : `${Math.round(size / 1024)} KB`}${big ? `, ${Math.round((Date.now() - started) / 1000)} s` : ''})`);
+      return result;
+    } catch (err) {
+      fs.rmSync(this.file(id), { force: true });
+      throw err;
+    }
+  }
+
+  // ---------- uploads in parts ----------
+  // Big files go up in parts, because Cloudflare (free plan) refuses any request over 100 MB:
+  // PUT /api/files/<id>/part?n=0&of=5&size=<all bytes>&name=…&parent=… with one part (≤ 64 MB) as the body.
+  // Parts come in order. Sending a part again (after a dropped connection) replaces what arrived of it;
+  // a part already received is simply confirmed. After the last part the total size is checked and the
+  // file is saved like a normal upload. GET /api/files/<id>/part says which part to send next, so a
+  // device can carry on. Unfinished uploads are removed by purge() after a day without a new part.
+  partPaths(id) {
+    return { data: path.join(this.tmp, `${id}.parts`), state: path.join(this.tmp, `${id}.parts.json`) };
+  }
+
+  partState(id) {
+    try { return JSON.parse(fs.readFileSync(this.partPaths(id).state, 'utf8')); } catch { return null; }
+  }
+
+  dropParts(id) {
+    const p = this.partPaths(id);
+    fs.rmSync(p.data, { force: true });
+    fs.rmSync(p.state, { force: true });
+  }
+
+  partStatus(id) {
+    if (!ID_RE.test(id)) throw new ValidationError('Bad id');
+    const item = this.store.get(id);
+    if (item && !item.deleted) return { done: true, item };
+    const st = this.partState(id);
+    return { next: st ? st.parts : 0, bytes: st ? st.bytes : 0 };
+  }
+
+  async receivePart(req, id, q) {
+    if (!ID_RE.test(id)) throw new ValidationError('Bad id');
+    if (this.store.get(id)) throw new ValidationError('This file already exists');
+    const n = Number(q.get('n'));
+    const of = Number(q.get('of'));
+    const total = Number(q.get('size'));
+    const declared = Number(req.headers['content-length']);
+    if (!Number.isInteger(n) || !Number.isInteger(of) || n < 0 || n >= of || of > 10000) throw new ValidationError('Bad part number');
+    if (!Number.isFinite(total) || total <= 0) throw new ValidationError('Bad size');
+    if (total > this.maxBytes) throw Object.assign(new Error(`The file is larger than ${Math.round(this.maxBytes / 1048576)} MB`), { status: 413 });
+    if (!(declared > 0)) throw new ValidationError('A part needs its size (Content-Length)');
+    if (declared > MAX_PART) throw Object.assign(new Error(`A part may be at most ${MAX_PART / 1048576} MB`), { status: 413 });
+    const p = this.partPaths(id);
+    let st = this.partState(id);
+    if (st && (st.size !== total || st.of !== of)) {
+      if (n !== 0) { this.dropParts(id); throw Object.assign(new Error('This upload changed: start it again'), { status: 409 }); }
+      st = null; // the same id started again from the beginning
+    }
+    if (!st && n !== 0) throw Object.assign(new Error('This upload is not known here (it may have expired): start it again'), { status: 409 });
+    if (st && n < st.parts) { // already here (the answer was lost): confirm
+      req.resume();
+      return { next: st.parts, bytes: st.bytes };
+    }
+    if (st && n > st.parts) throw Object.assign(new Error(`Part ${st.parts + 1} is missing`), { status: 409 });
+    if (!st) {
+      st = { name: cleanName(q.get('name')), parent: q.get('parent') || '', size: total, of, parts: 0, bytes: 0, started: Date.now() };
+      this.log(`[info] Upload started: ${st.name} (${mbText(total)}, in ${of} parts)`);
+    }
+    if (!fs.existsSync(p.data) || n === 0) fs.writeFileSync(p.data, '', { mode: 0o600 });
+    fs.truncateSync(p.data, st.bytes); // drop what arrived of this part before (a dropped connection)
+    let size = 0;
+    const counter = new Transform({
+      transform(chunk, _enc, cb) {
+        size += chunk.length;
+        if (size > declared || st.bytes + size > total) return cb(Object.assign(new Error('More data than announced'), { status: 400 }));
+        cb(null, chunk);
+      },
+    });
+    const secsSince = () => Math.round((Date.now() - st.started) / 1000);
+    try {
+      await pipeline(req, counter, fs.createWriteStream(p.data, { flags: 'r+', start: st.bytes }));
+      if (size !== declared) throw Object.assign(new Error('The part was cut off. Try again.'), { status: 400 });
+    } catch (err) {
+      fs.writeFileSync(p.state, JSON.stringify(st), { mode: 0o600 }); // what was complete before this part
+      const why = err.code === 'ENOSPC' ? 'the server disk is full' : err.status ? err.message : /premature|aborted|ECONNRESET|EPIPE/i.test(`${err.code} ${err.message}`) ? closedText : err.message;
+      this.log(`[warn] Upload of ${st.name}: part ${n + 1} of ${of} broke off after ${mbText(st.bytes + size)} of ${mbText(total)} (${why}); unless it was cancelled, the app sends that part again`);
+      if (err.code === 'ENOSPC') throw Object.assign(new Error('The server disk is full'), { status: 507 });
+      throw err;
+    }
+    const before = st.bytes / total;
+    st.parts = n + 1;
+    st.bytes += size;
+    const after = st.bytes / total;
+    for (const mark of [0.25, 0.5, 0.75]) {
+      if (before < mark && after >= mark && st.parts < of) this.log(`[info] Upload of ${st.name}: ${Math.round(after * 100)} % (${mbText(st.bytes)}, part ${st.parts} of ${of}) after ${secsSince()} s`);
+    }
+    if (st.parts < of) {
+      fs.writeFileSync(p.state, JSON.stringify(st), { mode: 0o600 });
+      return { next: st.parts, bytes: st.bytes };
+    }
+    // The last part: the whole file must be there.
+    if (st.bytes !== total) {
+      this.dropParts(id);
+      this.log(`[error] Upload of ${st.name} failed: ${mbText(st.bytes)} arrived instead of ${mbText(total)}`);
+      throw Object.assign(new Error('The file did not arrive whole. Upload it again.'), { status: 400 });
+    }
+    fs.renameSync(p.data, this.file(id));
+    fs.rmSync(p.state, { force: true });
+    const ext = extOf(st.name);
+    try {
+      const result = this.store.put(id, { type: 'file', title: st.name, parent: st.parent }, 0, { size: total, ext, kind: kindOf(ext), view: !!INLINE[ext] });
+      this.log(`[info] File uploaded: ${st.name} (${mbText(total)} in ${of} parts, ${secsSince()} s)`);
       return result;
     } catch (err) {
       fs.rmSync(this.file(id), { force: true });

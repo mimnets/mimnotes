@@ -1,0 +1,73 @@
+# Using mimnotes
+
+[← Back to README](../README.md)
+
+Everything works offline and syncs when you are back online. If one note is edited on two devices, both versions are kept (one is named "… (conflict copy)").
+
+## Folders
+
+Each page has **its own folders**: Notes folders only show in Notes, Links folders in Links, and so on. Journal has no folders.
+
+- **New folder**: the folder button on the page. **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
+- **Order**: drag a folder or a note by its grip (six dots). Drop a note on a folder to move it there. **Sort A–Z** goes back to alphabetical.
+- Deleting a folder or note never deletes what is inside: it moves up one level.
+
+## Notes
+
+- **Sub-notes**: **⋯ → Add a sub-note**. A note with sub-notes opens like a folder.
+- **Move**: **⋯ → Move…**, or the **Move** link above the title.
+- **Double-click** a note to edit it. **Full window** hides everything else (`Esc` to leave).
+- **Files in a note**: the 📎 button picks a file from Files or uploads one. You can also paste a screenshot or drop files into the text. Pictures show in the note, audio plays in the player, PDFs open in a tab. New uploads go to Files → *From notes*.
+
+## Views
+
+Notes (list), Links, Files and Secrets each have **List · Grid · Table** buttons and a **Sort** menu. In a table, click a column title to sort by it (again to reverse). The choice is remembered on each device.
+
+## Files
+
+**Audio**, **Documents** and **Media** (photos and videos), up to 500 MB each.
+
+- **Browse like folders on a computer**: the top shows folders and the files not in a folder. Click a folder to go in; the path bar (**Files › Music › Queen**) takes you back. In List view, ▸ opens a folder in place.
+- **Upload**: the **Upload** button, **Upload folder**, or drop files and folders on the page. They go into the folder you are in. Big files go up in parts and continue after a dropped connection.
+- **Audio player**: play, queue, shuffle, repeat, speed, ±10 s, lock-screen and headphone buttons. **Play all** in a folder includes its sub-folders.
+- **Media**: thumbnails in the grid; tap for the full-screen viewer (← / → or swipe).
+- SVG, HEIC, MKV and similar are offered as downloads only.
+- Files are kept on the server in `data/files/`. Google Drive gets all of them **except videos**.
+
+## Links
+
+Paste a link: title, description and picture are filled in. YouTube plays inside the app. **Tags** are suggested; filter by tag, folder or type.
+
+## Secrets
+
+API keys, passwords and variables, encrypted on your device with your Secrets passphrase. The server and the backups only hold scrambled data, including folder names.
+
+- **Fingerprint / face unlock**: leave *Unlock with fingerprint or face on this device next time* ticked when you unlock.
+- **Change passphrase** on the unlocked page. Other devices then unlock with the new one.
+
+## Trash
+
+**⋯ → Trash**: anything deleted in the last 30 days (notes, journal days, links, files, secrets, folders, reminders). **Restore** brings it back on every device; **Delete forever** removes it now.
+
+## Logs
+
+**⋯ → Logs**: what the server and your devices noticed (uploads, the music player, sync, backups, errors). See [Troubleshooting](troubleshooting.md).
+
+## Bangla typing
+
+Tap **A** (side menu or editor toolbar) or press **Ctrl+M**; it turns into **অ**. Words become Bangla when you press space (Avro Phonetic):
+
+| Type | Get |
+| --- | --- |
+| `amar sOnar bangla` | আমার সোনার বাংলা |
+| `kemon acho` | কেমন আছ |
+
+Capital `O` gives ো. Passwords, links, tags and web addresses are left alone. Ctrl+Z undoes a word.
+
+## Import
+
+**⋯ → Import notes**: Obsidian, Logseq, Notion, Bear, Joplin, Evernote, Google Keep, Simplenote, Markdown/text/HTML files and .zip exports. Folders and sub-pages are kept. Notes already here are moved into their folders, not copied.
+
+## More room
+
+Drag the divider to resize the list, hide the list, collapse the sidebar, or **⋯ → Menu at top**.
