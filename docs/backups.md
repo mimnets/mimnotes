@@ -18,7 +18,7 @@ The app can only see the files it creates in your Drive. **⋯ → Back up now**
 
 Folder **mimnotes backup**:
 
-- `db/notes-YYYY-MM-DD.sqlite`: the full snapshot of each night, 30 days kept. **This is the file to restore from.**
+- `db/notes-YYYY-MM-DD.sqlite`: the full snapshot of each night, 30 days kept, including your settings (⋯ → Appearance). **This is the file to restore from.**
 - `markdown/`: notes in their folders, journal, `Links.md`, `Reminders.md`, `Files.md` (which file id is which file). Secrets are not in it.
 - `markdown-removed/YYYY-MM-DD/`: Markdown files deleted or changed that day, kept 30 days.
 - `files/`: your files except videos. A file deleted in the app is removed from Drive 30 days later.

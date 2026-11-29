@@ -8,16 +8,25 @@ Everything works offline and syncs when you are back online. If one note is edit
 
 Each page has **its own folders**: Notes folders only show in Notes, Links folders in Links, and so on. Journal has no folders.
 
-- **New folder**: the folder button on the page. The dialog has a **Create in** list: it starts at where you are (top level, the open folder, or the folder whose **⋯** you used), and you can pick any other folder or the top level. **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
+- **New folder**: the folder button on the page. The dialog has a **Create in** list: it starts at where you are (top level, the open folder, or the folder whose **⋯** you used), and you can pick any other folder or the top level. The folder button next to that list makes a new folder inside the one picked, without leaving the dialog (also when moving a secret from a note). **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
 - **Order**: drag a folder or a note by its grip (six dots). Drop a note on a folder to move it there. **Sort A–Z** goes back to alphabetical.
 - Deleting a folder or note never deletes what is inside: it moves up one level.
 
 ## Notes
 
 - **Sub-notes**: **⋯ → Add a sub-note**. A note with sub-notes opens like a folder.
+- **Folder path** above the title (**Notes / Work / Keys**): click a folder to go to it (it is selected, so new notes go there, and shown in the list); **Notes** goes to the top level.
 - **Move**: **⋯ → Move…**, or the **Move** link above the title.
 - **Double-click** a note to edit it. **Full window** hides everything else (`Esc` to leave).
 - **Files in a note**: the 📎 button picks a file from Files or uploads one. You can also paste a screenshot or drop files into the text. Pictures show in the note, audio plays in the player, PDFs open in a tab. New uploads go to Files → *From notes*.
+
+## Appearance
+
+**⋯ → Appearance**: theme (same as device, light, **sepia**, dark), text size, app font, note font, writing font and line width. **Keep-style (Roboto)** is the default app font, like Google Keep. **Easy on the eyes** sets sepia, an easy-to-read font, larger text and shorter lines in one tap; **Reset** goes back.
+
+Appearance is saved with your notes, so every device gets the same look and it is in the backups.
+
+Menus and pickers (⋯, folder lists, questions) close when you click outside them. Dialogs you type into don't, so a stray click never loses what you typed.
 
 ## Views
 
@@ -47,6 +56,7 @@ API keys, passwords and variables, encrypted on your device with your Secrets pa
 - **Secrets inside a note**: while editing, select the password or key and press the **lock** button in the toolbar. Name it and pick a Secrets folder. It is saved, encrypted, in Secrets, and the note keeps only a locked chip (`{{secret:…|name}}`). Click the chip in the note to unlock (fingerprint, one tap or the passphrase) and the value shows right there, with **Copy** and **Hide**. Locking Secrets (or the 10-minute auto-lock) hides it again. The chip's name is plain note text, so don't put anything secret in the name.
   - **Same key in several places**: every copy of the selected text in that note becomes the same chip. If the vault already has a secret with that exact value, you can link to it instead of saving a second copy.
   - **Use a secret in other notes**: press the lock button with nothing selected and pick a secret from the list. All chips point to the one secret, so editing its value in Secrets updates it everywhere.
+  - **Commands with secrets**: chips also work inside code blocks and `inline code`. The **Copy** button on a code block, or selecting text and copying it, puts the real values in the clipboard (it unlocks first if needed), so a copied command runs as it is.
   - On the Secrets page, each secret shows **Used in** with links to those notes. Deleting it warns you how many notes still show it.
   - Text you typed before moving it may still be in older backups or exports of that note.
 

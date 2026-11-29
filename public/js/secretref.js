@@ -4,7 +4,8 @@
 import { decrypt, encrypt } from './vault.js';
 import { sync, vault } from './core.js';
 import { decryptAll, ensureUnlocked } from './secrets.js';
-import { folderOptions, pathLabel } from './tree.js';
+import { folderPicker } from './folders.js';
+import { pathLabel } from './tree.js';
 import { actionSheet, askName, copyValue, el, fill, icon, matches, toast } from './ui.js';
 
 export const SECRET_REF = /\{\{secret:([\w-]+)(?:\|([^}\n]*))?\}\}/;
@@ -27,9 +28,27 @@ export const secretRefExtension = {
   },
 };
 
+const SECRET_ALL = new RegExp(SECRET_REF.source, 'g');
+
+// Secrets opened while the vault is unlocked (cleared when it locks), so copying from a note can
+// put the real values in straight away.
+const opened = new Map();
+async function openSecret(id) {
+  if (opened.has(id)) return opened.get(id);
+  const item = sync.get(id);
+  if (item?.type !== 'secret' || !vault.key) return null;
+  try {
+    const data = await decrypt(vault.key, item.body);
+    opened.set(id, data);
+    return data;
+  } catch {
+    return null; // saved with another passphrase
+  }
+}
+
 // The live chip for one reference.
 export function secretChip(id, label) {
-  const chip = el('span', { class: 'secret-ref', 'data-secret-id': id });
+  const chip = el('span', { class: 'secret-ref', 'data-secret-id': id, 'data-label': label || '' });
   const name = label || 'Secret';
   const lockedView = () => fill(chip,
     el('button', { class: 'secret-ref-btn', type: 'button', title: 'Show (unlocks Secrets)', 'aria-label': `Show secret ${name}`, onclick: open },
@@ -37,8 +56,7 @@ export function secretChip(id, label) {
   async function open() {
     if (!(await ensureUnlocked())) return;
     const item = sync.get(id);
-    let data = null;
-    if (item?.type === 'secret') { try { data = await decrypt(vault.key, item.body); } catch { /* other passphrase */ } }
+    const data = await openSecret(id);
     if (!data) {
       return fill(chip, el('span', { class: 'secret-ref-btn missing' }, icon('key'), el('span', { class: 'secret-ref-name', text: name }),
         el('span', { class: 'muted', text: item ? 'cannot be opened' : 'not in Secrets (deleted?)' })));
@@ -56,7 +74,89 @@ export function secretChip(id, label) {
 
 // When Secrets lock (by hand or after 10 minutes), every shown value in the page is hidden again.
 window.addEventListener('mimnotes:vault-locked', () => {
+  opened.clear();
   document.querySelectorAll('.secret-ref').forEach((c) => c.hideValue?.());
+});
+
+// Code blocks and `inline code` are not read as Markdown, so references there are still plain
+// text after rendering: turn them into chips too (commands usually live in code blocks).
+export function chipsInCode(container) {
+  for (const code of container.querySelectorAll('code')) {
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (walker.currentNode.nodeValue.includes('{{secret:')) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const parts = node.nodeValue.split(new RegExp(`(${SECRET_REF.source.replace(/\((?!\?)/g, '(?:')})`));
+      node.replaceWith(...parts.map((p) => {
+        const m = SECRET_REF.exec(p);
+        return m && m[0] === p ? secretChip(m[1], (m[2] || '').trim()) : document.createTextNode(p);
+      }));
+    }
+  }
+}
+
+// Copies text from a note with every {{secret:…}} replaced by its real value, unlocking first when
+// needed. Used by the Copy button on code blocks and by normal copying (Ctrl+C) of a selection.
+export async function copyWithSecrets(text) {
+  const ids = [...new Set([...text.matchAll(SECRET_ALL)].map((m) => m[1]))];
+  if (ids.length && !(await ensureUnlocked())) return toast('Not copied: Secrets stayed locked.');
+  const values = new Map();
+  for (const id of ids) values.set(id, (await openSecret(id))?.value ?? null);
+  const missing = new Set();
+  const out = text.replace(SECRET_ALL, (tok, id, label) => {
+    const v = values.get(id);
+    if (v === null || v === undefined) { missing.add((label || 'secret').trim()); return tok; }
+    return v;
+  });
+  try {
+    await navigator.clipboard.writeText(out);
+  } catch {
+    return toast('Could not copy on this device. Select the text and copy it again.');
+  }
+  if (missing.size) toast(`Copied, but ${[...missing].join(', ')} could not be filled in (not in Secrets?).`);
+  else if (ids.length) toast(`Copied with ${ids.length === 1 ? 'the secret' : `${ids.length} secrets`} filled in. Clear your clipboard when done.`);
+  else toast('Copied');
+}
+
+const elementOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement);
+
+// The text of a selection in a note, with each chip written back as its {{secret:…}} reference.
+function selectionSource(range) {
+  const inChip = elementOf(range.commonAncestorContainer)?.closest('.secret-ref');
+  if (inChip) return secretToken(inChip.dataset.secretId, inChip.dataset.label || 'secret');
+  const frag = range.cloneContents();
+  const chips = frag.querySelectorAll('.secret-ref');
+  if (!chips.length) return null;
+  chips.forEach((c) => c.replaceWith(secretToken(c.dataset.secretId, c.dataset.label || 'secret')));
+  frag.querySelectorAll('.code-copy').forEach((b) => b.remove());
+  // innerText keeps line breaks the way they look; it needs the nodes in the page for that.
+  const box = el('div', { class: 'copy-scratch md' });
+  box.append(frag);
+  document.body.append(box);
+  const text = box.innerText;
+  box.remove();
+  return text;
+}
+
+// Ctrl+C / Copy on a selection holding secrets: the clipboard gets the real values, never the
+// chip's name and dots, so a copied command runs as it is. If every value is already open this is
+// immediate; otherwise it unlocks first and then copies.
+document.addEventListener('copy', (e) => {
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || sel.isCollapsed) return;
+  const range = sel.getRangeAt(0);
+  if (!elementOf(range.commonAncestorContainer)?.closest('.md')) return;
+  const text = selectionSource(range);
+  if (text === null) return;
+  e.preventDefault();
+  const ids = [...text.matchAll(SECRET_ALL)].map((m) => m[1]);
+  if (vault.key && ids.every((id) => opened.get(id)?.value !== undefined)) {
+    e.clipboardData.setData('text/plain', text.replace(SECRET_ALL, (_, id) => opened.get(id).value));
+    toast(`Copied with ${new Set(ids).size === 1 ? 'the secret' : 'the secrets'} filled in. Clear your clipboard when done.`);
+    return;
+  }
+  e.clipboardData.setData('text/plain', text); // until the values are in: references, not "••••"
+  copyWithSecrets(text);
 });
 
 // Lock button in the editor. With text selected: that text goes to Secrets (or links to the secret
@@ -96,8 +196,7 @@ export async function moveSelectionToSecrets(getTa, onChange) {
     if (act === 'link') { id = same.it.id; name = same.d.name; }
   }
   if (!id) {
-    const where = folderOptions('', { space: 'secrets' });
-    const got = await askName('Move to Secrets — name it', '', 'Move to Secrets', where, 'Secrets folder');
+    const got = await askName('Move to Secrets — name it', '', 'Move to Secrets', folderPicker('secrets', '', 'Secrets folder'));
     if (!got || !vault.key) return;
     const data = { name: got.name, kind: 'secret', value, note: '', folder: sync.get(got.where)?.type === 'folder' ? got.where : '' };
     id = (await sync.save({ type: 'secret', body: await encrypt(vault.key, data) })).id;
@@ -130,7 +229,7 @@ function pickSecret(items) {
   if (!items.length) { toast('Secrets is empty. Select a password or key in the note to move it there.'); return Promise.resolve(null); }
   return new Promise((resolve) => {
     let chosen = null;
-    const d = el('dialog', { class: 'sheet wide-sheet' });
+    const d = el('dialog', { class: 'sheet wide-sheet dismissable' });
     const list = el('div', { class: 'move-list' });
     const filter = el('input', { type: 'search', autocomplete: 'off', placeholder: 'Find a secret', 'aria-label': 'Find a secret' });
     const sortedItems = [...items].sort((a, b) => a.d.name.localeCompare(b.d.name));

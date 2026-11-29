@@ -19,6 +19,7 @@ import { $, el, fill, icon, toast } from './ui.js';
 import './menu.js';
 import './importer.js';
 import './layout.js';
+import { takeSynced } from './appearance.js';
 import './reorder.js';
 import './trash.js';
 import './logview.js';
@@ -196,6 +197,7 @@ if ('serviceWorker' in navigator) {
 
 (async function start() {
   await sync.load();
+  takeSynced(); // appearance saved in the synced settings (another device, or a restored backup)
   let signedIn = false;
   try {
     await api.me();

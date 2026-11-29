@@ -3,7 +3,7 @@ import { renderMarkdown } from './render.js';
 import { fileMarkdown, openFileFrom, pickFile, uploadIntoNote } from './attach.js';
 import { go, render } from './app.js';
 import { state, sync } from './core.js';
-import { moveItem, newNoteHere } from './folders.js';
+import { moveItem, newNoteHere, setCurrentFolder } from './folders.js';
 import { openDay, renderJournalList } from './journal.js';
 import { applyLayout, showBangla, switchBangla } from './layout.js';
 import { newNote, renderNotesList, showFolderTree } from './notes.js';
@@ -227,6 +227,30 @@ export function refreshList() {
 }
 
 // Above the title: where the note lives (click to move). Below the text: its sub-notes.
+// Folder path above a note: go to that folder (or the top, for "Notes"). It is selected (new notes
+// go there), opened and highlighted in the folder tree. When the list is not on screen (phone, or
+// the list hidden), the note closes so the list shows.
+function goToFolder(id) {
+  flushEditor();
+  const f = id ? sync.get(id) : null;
+  setCurrentFolder(f ? id : '');
+  for (const x of f ? [...ancestors(f), f] : []) setOpen(x.id, true);
+  showFolderTree();
+  // Wide screen with the list hidden (or full window): bring the list back next to the note.
+  if (state.fullWindow) toggleFullWindow();
+  if (localStorage.getItem('mimnotes.listHidden') === '1') toggleList();
+  const list = $('#listPane');
+  if (!list || !list.offsetWidth) go('notes'); // phone: the list and the note take turns
+  else renderNotesList();
+  requestAnimationFrame(() => {
+    const row = f ? document.querySelector(`.tree-row[data-id="${id}"]`) : document.querySelector('#listPane .tree-row');
+    if (!row) return;
+    row.scrollIntoView({ block: 'nearest' });
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 1200);
+  });
+}
+
 export function renderEditorExtras() {
   const ed = state.editor;
   const crumbs = $('#crumbs');
@@ -234,15 +258,14 @@ export function renderEditorExtras() {
   const item = sync.get(ed.id) || (state.pendingNew?.id === ed.id ? state.pendingNew : { id: ed.id, type: 'note', parent: ed.parent });
   const path = ancestors(item);
   fill(crumbs, 
-    icon(path.length ? 'folder' : 'home'),
-    ...(path.length
-      ? path.flatMap((a, i) => [
-          i ? el('span', { class: 'crumb-sep', text: '/' }) : null,
-          a.type === 'note'
-            ? el('a', { class: 'crumb', href: routeHash('notes', a.id), text: noteTitle(a) })
-            : el('button', { class: 'crumb', type: 'button', text: noteTitle(a), onclick: () => { for (const x of [...ancestors(a), a]) setOpen(x.id, true); showFolderTree(); renderNotesList(); } }),
-        ]).filter(Boolean)
-      : [el('span', { class: 'crumb muted', text: 'Not in a folder' })]),
+    el('button', { class: 'crumb crumb-home', type: 'button', title: 'Go to the top of Notes', 'aria-label': 'Notes, top level', onclick: () => goToFolder('') }, icon('home'), 'Notes'),
+    ...path.flatMap((a) => [
+      el('span', { class: 'crumb-sep', text: '/' }),
+      a.type === 'note'
+        ? el('a', { class: 'crumb', href: routeHash('notes', a.id), text: noteTitle(a) })
+        : el('button', { class: 'crumb', type: 'button', title: `Go to the folder ${noteTitle(a)}`, onclick: () => goToFolder(a.id) }, icon('folder'), noteTitle(a)),
+    ]),
+    path.length ? null : el('span', { class: 'crumb-sep muted', text: '· not in a folder' }),
     el('button', { class: 'crumb move', type: 'button', text: 'Move', onclick: () => { flushEditor(); moveItem(ed.id); } }),
   );
   const box = $('#subnotes');

@@ -42,22 +42,38 @@ export async function newNoteHere(title = '') {
 export async function newFolder(parent = '', space = 'notes') {
   if (parent) space = folderSpace(sync.get(parent));
   if (space === 'secrets' && !vault.key) { toast('Unlock Secrets first.'); return null; }
-  const where = folderOptions(parent, { space });
-  where[0].textContent = 'Top level';
-  const got = await askName('New folder', '', 'Create', where);
+  const got = await askName('New folder', '', 'Create', folderPicker(space, parent, 'Create in'));
   if (!got) return null;
-  const { name } = got;
-  parent = sync.get(got.where)?.type === 'folder' ? got.where : '';
-  for (const a of parent ? ancestors(sync.get(parent)) : []) setOpen(a.id, true); // show where it went
-  const order = bottomOrder(parent, null, space); // folders put in order by hand: the new one goes at the bottom
-  const title = space === 'secrets' ? await sealName(name) : name; // Secrets folder names are encrypted
-  const f = await sync.save({ type: 'folder', title, parent, meta: { space, ...(order !== null ? { order } : {}) } });
-  if (parent) setOpen(parent, true);
-  setOpen(f.id, true);
-  if (space === 'notes') setCurrentFolder(f.id);
-  toast('Folder created');
+  const f = await makeFolder(got.name, got.where, space);
+  if (f && space === 'notes') setCurrentFolder(f.id);
+  if (f) toast('Folder created');
   return f;
 }
+
+// Makes a folder at the bottom of `parent` (folders put in order by hand keep that order) and opens
+// the folders above it, so it can be seen. Secrets folder names are encrypted.
+export async function makeFolder(name, parent, space) {
+  parent = sync.get(parent)?.type === 'folder' ? parent : '';
+  if (space === 'secrets' && !vault.key) { toast('Unlock Secrets first.'); return null; }
+  const order = bottomOrder(parent, null, space);
+  const title = space === 'secrets' ? await sealName(name) : name;
+  const f = await sync.save({ type: 'folder', title, parent, meta: { space, ...(order !== null ? { order } : {}) } });
+  for (const a of parent ? [...ancestors(sync.get(parent)), sync.get(parent)] : []) setOpen(a.id, true);
+  setOpen(f.id, true);
+  return f;
+}
+
+// The "which folder" part of the name dialog (askName), with its New folder button.
+export const folderPicker = (space, selected = '', label = 'Folder') => ({
+  label,
+  selected,
+  options: (sel) => {
+    const opts = folderOptions(sel, { space });
+    opts[0].textContent = space === 'secrets' ? 'No folder' : 'Top level';
+    return opts;
+  },
+  create: async (parent, name) => (await makeFolder(name, parent, space))?.id,
+});
 
 export async function renameFolder(id) {
   const f = sync.get(id);

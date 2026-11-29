@@ -4,8 +4,8 @@ import { Marked } from '../vendor/marked.esm.js';
 import DOMPurify from '../vendor/purify.es.mjs';
 import { sync } from './core.js';
 import { thumbImage, thumbUrl } from './thumbs.js';
-import { secretChip, secretRefExtension } from './secretref.js';
-import { icon } from './ui.js';
+import { chipsInCode, copyWithSecrets, secretChip, secretRefExtension } from './secretref.js';
+import { el, icon } from './ui.js';
 
 const escapeHtml = (s) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -216,6 +216,14 @@ export function renderMarkdown(md, container) {
 
   // {{secret:…}} references: a locked chip that unlocks Secrets and shows the value in place.
   container.querySelectorAll('span.secret-ref').forEach((s) => s.replaceWith(secretChip(s.dataset.secretId, s.dataset.label)));
+
+  // Code blocks: a Copy button that copies the code as written, with secrets filled in.
+  container.querySelectorAll('pre').forEach((pre) => {
+    const source = pre.textContent.replace(/\n$/, '');
+    pre.classList.add('has-copy');
+    pre.append(el('button', { class: 'icon-btn small code-copy', type: 'button', title: 'Copy', 'aria-label': 'Copy this code', onclick: () => copyWithSecrets(source) }, icon('copy')));
+  });
+  chipsInCode(container);
 
   // Task list checkboxes become read-only marks; any other input is dropped.
   container.querySelectorAll('input').forEach((input) => {

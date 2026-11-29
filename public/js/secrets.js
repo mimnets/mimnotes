@@ -72,7 +72,7 @@ function askPassphrase(vaultBody) {
     const input = el('input', { id: 'refPass', type: 'password', name: 'password', autocomplete: 'current-password', required: true });
     const err = el('p', { class: 'error', role: 'alert', hidden: true });
     const yes = el('button', { class: 'btn primary', type: 'submit', text: 'Unlock' });
-    const d = el('dialog', { class: 'sheet' });
+    const d = el('dialog', { class: 'sheet dismissable' });
     const form = el('form', { onsubmit: async (e) => {
       e.preventDefault();
       yes.disabled = true;

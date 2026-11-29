@@ -89,15 +89,24 @@ export function withStyle(node, props) {
   return node;
 }
 
-// Asks for a name. With `where` (a list of <option>s), also asks where to put it and resolves with
-// { name, where } instead of just the name.
-export function askName(title, value = '', yesLabel = 'Save', where = null, whereLabel = 'Create in') {
+// Asks for a name. With `where`, also asks which folder it goes in and resolves with { name, where }
+// instead of just the name. where = { options(selectedId) → <option>s, selected, label, create }.
+// With `create(parentId, name)` → new folder id, a button next to the list makes a new folder
+// (inside the one picked) without leaving the dialog.
+let nameWhere = null;
+export function askName(title, value = '', yesLabel = 'Save', where = null) {
   const d = $('#nameDialog');
+  nameWhere = where;
   $('#nameTitle').textContent = title;
   $('#nameInput').value = value;
   $('#nameYes').textContent = yesLabel;
   $('#nameWhereRow').hidden = !where;
-  if (where) { fill($('#nameWhere'), ...where); $('#nameWhereLabel').textContent = whereLabel; }
+  $('#nameNewRow').hidden = true;
+  if (where) {
+    fill($('#nameWhere'), ...where.options(where.selected ?? ''));
+    $('#nameWhereLabel').textContent = where.label || 'Create in';
+    $('#nameWhereNew').hidden = !where.create;
+  }
   d.returnValue = '';
   d.showModal();
   $('#nameInput').select();
@@ -113,6 +122,57 @@ $('#nameInput').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
   $('#nameDialog').close('yes');
+});
+
+$('#nameWhereNew').addEventListener('click', () => {
+  const row = $('#nameNewRow');
+  row.hidden = !row.hidden;
+  if (row.hidden) return;
+  const sel = $('#nameWhere');
+  const inside = sel.value ? sel.selectedOptions[0]?.textContent.trim() : '';
+  $('#nameNewInput').placeholder = inside ? `New folder in "${inside}"` : 'New folder name';
+  $('#nameNewInput').focus();
+});
+
+async function addWhereFolder() {
+  const input = $('#nameNewInput');
+  const name = input.value.trim().slice(0, 300);
+  if (!name || !nameWhere?.create) return input.focus();
+  $('#nameNewAdd').disabled = true;
+  try {
+    const id = await nameWhere.create($('#nameWhere').value, name);
+    if (!id) return;
+    fill($('#nameWhere'), ...nameWhere.options(id));
+    input.value = '';
+    $('#nameNewRow').hidden = true;
+    $('#nameInput').focus();
+  } finally {
+    $('#nameNewAdd').disabled = false;
+  }
+}
+$('#nameNewAdd').addEventListener('click', addWhereFolder);
+$('#nameNewInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  addWhereFolder();
+});
+
+// Sheets marked "dismissable" (menus, pickers, questions) close when you click the dimmed area
+// around them. The press has to start there too, so selecting text and letting go outside does not
+// close anything. Sheets you type into are not marked, so a stray click never loses what you typed.
+const outsideOf = (d, e) => {
+  const r = d.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+};
+let pressedOutside = null;
+document.addEventListener('pointerdown', (e) => {
+  const d = e.target;
+  pressedOutside = d instanceof HTMLDialogElement && d.open && outsideOf(d, e) ? d : null;
+});
+document.addEventListener('click', (e) => {
+  const d = e.target;
+  if (d === pressedOutside && d.classList.contains('dismissable') && outsideOf(d, e)) d.close();
+  pressedOutside = null;
 });
 
 // A small sheet of actions; resolves with the chosen action's value ('' when closed).

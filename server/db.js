@@ -8,8 +8,10 @@ import { validTz } from '../public/js/remind.js';
 // (parent = folder id); a note can also sit under another note (a sub-note). Secrets keep their folder inside
 // their encrypted data, so the server never learns where a secret is filed.
 // reminder items: title = what, body = note, day = first date, meta = { time, repeat, email, done }.
+// settings item (one, id mimnotessettings01): body = JSON of app settings (appearance), so they sync
+// to every device and are in the backups.
 // file items: title = file name, meta = { size, ext, kind } set by the upload (files.js), bytes in DATA_DIR/files.
-export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault', 'folder', 'reminder', 'file']);
+export const TYPES = new Set(['note', 'journal', 'link', 'secret', 'vault', 'folder', 'reminder', 'file', 'settings']);
 const REPEATS = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly']);
 const NESTED = new Set(['note', 'link', 'folder', 'file']);
 const ENCRYPTED = new Set(['secret', 'vault']);
@@ -161,6 +163,11 @@ function validate(input) {
   if ((item.type === 'journal' || item.type === 'reminder') && !DAY_RE.test(item.day)) throw new ValidationError('A date is needed');
   if (item.type !== 'journal' && item.type !== 'reminder') item.day = '';
   if (item.type === 'folder' || item.type === 'file') item.body = '';
+  if (item.type === 'settings') {
+    if (item.body.length > 20_000) throw new ValidationError('Settings are too long');
+    try { JSON.parse(item.body || '{}'); } catch { throw new ValidationError('Settings must be JSON'); }
+    item.title = '';
+  }
   if (item.type === 'file') item.url = '';
   if (item.type === 'link') {
     let u;

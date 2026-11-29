@@ -133,10 +133,11 @@
     <main id="detail" class="detail-pane"></main>
   </div>
 
-  <dialog id="menu" class="sheet">
+  <dialog id="menu" class="sheet dismissable">
     <form method="dialog">
       <h2>Options</h2>
       <div id="menuStats" class="muted small"></div>
+      <div id="lookPanel" class="look-panel"></div>
       <div class="menu-row">
         <div><strong>Backup</strong><div id="backupInfo" class="muted small">No backup yet</div></div>
         <button id="backupBtn" class="btn" type="button">Back up now</button>
@@ -167,7 +168,7 @@
     </form>
   </dialog>
 
-  <dialog id="confirm" class="sheet">
+  <dialog id="confirm" class="sheet dismissable">
     <form method="dialog">
       <h2 id="confirmTitle">Are you sure?</h2>
       <p id="confirmText" class="muted"></p>
@@ -178,7 +179,7 @@
     </form>
   </dialog>
 
-  <dialog id="driveDialog" class="sheet wide-sheet">
+  <dialog id="driveDialog" class="sheet dismissable wide-sheet">
     <form method="dialog">
       <h2>Google Drive backup</h2>
       <div id="driveBody" class="drive-body"></div>
@@ -261,10 +262,17 @@
       <h2 id="nameTitle">Name</h2>
       <label for="nameInput" class="sr-only">Name</label>
       <input id="nameInput" type="text" maxlength="300" autocomplete="off">
-      <label id="nameWhereRow" class="name-where" hidden>
-        <span id="nameWhereLabel">Create in</span>
-        <select id="nameWhere"></select>
-      </label>
+      <div id="nameWhereRow" class="name-where" hidden>
+        <label id="nameWhereLabel" for="nameWhere">Create in</label>
+        <div class="name-where-pick">
+          <select id="nameWhere"></select>
+          <button id="nameWhereNew" class="icon-btn" type="button" title="New folder" aria-label="New folder"><svg class="ic"><use href="#i-folder-plus"/></svg></button>
+        </div>
+        <div id="nameNewRow" class="name-where-pick" hidden>
+          <input id="nameNewInput" type="text" maxlength="300" autocomplete="off" aria-label="New folder name">
+          <button id="nameNewAdd" class="btn small" type="button">Add</button>
+        </div>
+      </div>
       <div class="row end">
         <button class="btn" value="cancel" formnovalidate>Cancel</button>
         <button id="nameYes" class="btn primary" value="yes">Save</button>
@@ -272,7 +280,7 @@
     </form>
   </dialog>
 
-  <dialog id="moveDialog" class="sheet wide-sheet">
+  <dialog id="moveDialog" class="sheet dismissable wide-sheet">
     <form method="dialog">
       <h2 id="moveTitle">Move to…</h2>
       <label class="search"><svg class="ic"><use href="#i-search"/></svg><input id="moveFilter" type="search" autocomplete="off" aria-label="Find a folder"></label>
@@ -281,7 +289,7 @@
     </form>
   </dialog>
 
-  <dialog id="actionSheet" class="sheet">
+  <dialog id="actionSheet" class="sheet dismissable">
     <form method="dialog">
       <h2 id="actionTitle"></h2>
       <p id="actionSub" class="muted small"></p>
