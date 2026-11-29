@@ -87,7 +87,7 @@ export function renderDetail() {
           tool('task', 'To-do item', () => insertAtLineStart('- [ ] ')),
           tool('link', 'Insert link', insertLink),
           tool('attach', 'Add a file (picture, audio, PDF…)', attachFile),
-          tool('lock', 'Move the selected text to Secrets', () => moveSelectionToSecrets(
+          tool('lock', 'Secret: move the selected text to Secrets, or insert one', () => moveSelectionToSecrets(
             () => (state.editor?.id === id ? $('#bodyInput') : null),
             () => { queueSave(); if (state.editor?.mode === 'read') setMode('read'); })),
         ),

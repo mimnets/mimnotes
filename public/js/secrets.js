@@ -1,7 +1,7 @@
 // Secrets and variables, encrypted on this device with the vault passphrase.
 import { createVault, decrypt, encrypt, generatePassphrase, unlockVault, unlockVaultRaw, VAULT_ID } from './vault.js';
 import { enableQuickUnlock, forgetQuickUnlock, prfSupport, quickKind, quickUnlock } from './quickunlock.js';
-import { searchBox } from './app.js';
+import { go, searchBox } from './app.js';
 import { state, sync, vault } from './core.js';
 import { folderFilter, moveItem } from './folders.js';
 import { separateFolders } from './spaces.js';
@@ -252,7 +252,7 @@ export function renderSecrets() {
   renderSecretItems();
 }
 
-async function decryptAll() {
+export async function decryptAll() {
   const items = sync.list('secret');
   for (const it of items) {
     const sig = `${it.version}:${it.updatedAt}:${it.body.length}`;
@@ -352,6 +352,7 @@ export async function renderSecretItems() {
         ),
         el('div', { class: `secret-value${shown ? '' : ' masked'}`, text: shown ? d.value : '••••••••••••' }),
         d.note ? el('div', { class: 'secret-note', text: d.note }) : null,
+        usedIn(it.id),
       );
     }),
   );
@@ -492,8 +493,22 @@ async function saveSecret(e) {
   toast(id ? 'Saved' : 'Added');
 }
 
+// Notes and journal days that show this secret as a chip ({{secret:<id>…}}).
+export const notesUsing = (id) =>
+  [...sync.list('note'), ...sync.list('journal')].filter((n) => n.body?.includes(`{{secret:${id}`));
+
+function usedIn(id) {
+  const notes = notesUsing(id);
+  if (!notes.length) return null;
+  return el('div', { class: 'secret-note secret-used' }, 'Used in ',
+    ...notes.flatMap((n, i) => [i ? ', ' : null, el('a', { href: '#', text: n.type === 'journal' ? n.day : n.title?.trim() || 'Untitled',
+      onclick: (e) => { e.preventDefault(); go(n.type === 'journal' ? 'journal' : 'notes', n.id); } })]));
+}
+
 async function deleteSecret(id, name) {
-  if (!(await confirmDialog('Delete this?', `"${name}" will be deleted on all your devices. You can restore it from ⋯ → Trash for 30 days.`))) return;
+  const used = notesUsing(id).length;
+  const also = used ? ` It is shown in ${used === 1 ? '1 note' : `${used} notes`}; there it will say "not in Secrets" (restoring it brings it back).` : '';
+  if (!(await confirmDialog('Delete this?', `"${name}" will be deleted on all your devices. You can restore it from ⋯ → Trash for 30 days.${also}`))) return;
   await sync.remove(id);
   vault.plain.delete(id);
   if (vault.editing === id) vault.editing = null;

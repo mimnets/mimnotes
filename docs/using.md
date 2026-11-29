@@ -45,6 +45,9 @@ API keys, passwords and variables, encrypted on your device with your Secrets pa
 - **Fingerprint / face unlock**: leave *Unlock with fingerprint or face on this device next time* ticked when you unlock.
 - **Change passphrase** on the unlocked page. Other devices then unlock with the new one.
 - **Secrets inside a note**: while editing, select the password or key and press the **lock** button in the toolbar. Name it and pick a Secrets folder. It is saved, encrypted, in Secrets, and the note keeps only a locked chip (`{{secret:…|name}}`). Click the chip in the note to unlock (fingerprint, one tap or the passphrase) and the value shows right there, with **Copy** and **Hide**. Locking Secrets (or the 10-minute auto-lock) hides it again. The chip's name is plain note text, so don't put anything secret in the name.
+  - **Same key in several places**: every copy of the selected text in that note becomes the same chip. If the vault already has a secret with that exact value, you can link to it instead of saving a second copy.
+  - **Use a secret in other notes**: press the lock button with nothing selected and pick a secret from the list. All chips point to the one secret, so editing its value in Secrets updates it everywhere.
+  - On the Secrets page, each secret shows **Used in** with links to those notes. Deleting it warns you how many notes still show it.
   - Text you typed before moving it may still be in older backups or exports of that note.
 
 ## Trash

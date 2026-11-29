@@ -159,7 +159,11 @@ sync.addEventListener('change', (e) => {
       return go(state.route.tab, null, true);
     }
     const ta = $('#bodyInput');
-    if (ta && document.activeElement !== ta && document.activeElement !== $('#titleInput')) {
+    const title = $('#titleInput');
+    // Our own save coming back from the server changes nothing on screen: keep the editor as it is
+    // (rebuilding it would drop edit mode, e.g. while a dialog opened from the note has the focus).
+    const same = ta && ta.value === (item.body || '') && (!title || title.value === (item.title || ''));
+    if (ta && !same && document.activeElement !== ta && document.activeElement !== title) {
       state.editor = null;
       renderDetail();
     }
