@@ -49,7 +49,7 @@ Notes (list), Links, Files and Secrets each have **List · Grid · Table** butto
 
 ## Links
 
-Paste a link: title, description and picture are filled in. YouTube plays inside the app. **Tags** are suggested; filter by tag, folder or type.
+Paste a link: title, description and picture are filled in. YouTube plays inside the app. **Tags** are suggested; filter by tag, folder or type. To put a link in a folder later (or make a new folder for it), use the move icon on the link or **Edit → Folder**.
 
 ## Secrets
 

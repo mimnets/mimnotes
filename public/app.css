@@ -640,6 +640,8 @@ button.row-item { border: 0; background: none; font: inherit; text-align: left; 
   background: var(--panel); color: var(--text); font: inherit; font-size: 0.92rem;
 }
 .add-link-more .folder-pick select { max-width: none; flex: 1; min-height: 42px; }
+.edit-folder select { max-width: none; flex: 1; min-width: 0; min-height: 42px; }
+.edit-folder .btn { flex: none; }
 .secret-form .folder-pick select { flex: 1; max-width: none; min-height: 42px; }
 /* A secret kept in a note ({{secret:…}}): locked chip, value shown in place after unlocking. */
 .secret-ref { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; }

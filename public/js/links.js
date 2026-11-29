@@ -4,7 +4,7 @@ import { api } from './sync.js';
 import { cleanTag, suggestTags } from './tags.js';
 import { searchBox } from './app.js';
 import { state, sync } from './core.js';
-import { folderFilter, moveItem } from './folders.js';
+import { folderFilter, moveItem, newFolder } from './folders.js';
 import { folderOptions, inFolder, liveFilter, pathLabel, pathOrNone } from './tree.js';
 import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
 import { $, ago, confirmDialog, el, fill, icon, listHeader, matches, normalizeUrl, toast } from './ui.js';
@@ -401,6 +401,8 @@ function editLink(id) {
   $('#editRefresh').checked = !hasPreview(l);
   const tagEd = tagEditor(l.meta?.tags || [], () => ({ url: $('#editUrl').value, title: $('#editTitle').value, description: l.meta?.description, site: l.meta?.site }));
   fill($('#editTagsBox'), tagEd.node);
+  const inFolder = sync.get(l.parent)?.type === 'folder' ? l.parent : '';
+  fill($('#editFolder'), folderOptions(inFolder, { space: 'links' }));
   d.returnValue = '';
   d.showModal();
   d.addEventListener('close', async () => {
@@ -419,10 +421,19 @@ function editLink(id) {
         meta = undefined;
       }
     }
-    await sync.save({ id, type: 'link', url, title, body: $('#editNote').value.trim(), meta: { ...meta, tags } });
+    const parent = $('#editFolder').value;
+    await sync.save({ id, type: 'link', url, title, body: $('#editNote').value.trim(), meta: { ...meta, tags }, parent });
     renderLinkItems();
   }, { once: true });
 }
+
+// New folder from the edit dialog: created where the list points now, then picked.
+$('#editNewFolder').addEventListener('click', async () => {
+  const sel = $('#editFolder');
+  const f = await newFolder(sel.value, 'links');
+  if (f) fill(sel, folderOptions(f.id, { space: 'links' }));
+  sel.focus();
+});
 
 async function deleteLink(id) {
   const l = sync.get(id);
