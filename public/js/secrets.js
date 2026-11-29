@@ -31,6 +31,7 @@ export function lockVault(rerender = true) {
   if (vault.pendingRaw) vault.pendingRaw.fill(0);
   vault.pendingRaw = null;
   if (rerender && state.route.tab === 'secrets') renderSecrets();
+  window.dispatchEvent(new Event('mimnotes:vault-locked')); // hides values shown in notes
 }
 
 // Password managers save and fill a password best next to a username; this one names the vault
@@ -43,6 +44,61 @@ export async function loadQuick() {
   const [kind, prf] = await Promise.all([quickKind(), prfSupport()]);
   vault.quick = kind;
   vault.prf = prf;
+}
+
+// Unlocks Secrets from anywhere (a secret in a note): fingerprint or one tap when this device has it,
+// otherwise (or if that fails or is cancelled) the passphrase. Resolves true when unlocked.
+export async function ensureUnlocked() {
+  if (vault.key) { touchVault(); return true; }
+  const cfg = sync.get(VAULT_ID);
+  if (!cfg) { toast('Set up Secrets first, on the Secrets page.'); return false; }
+  if (vault.quick === undefined) await loadQuick();
+  if (vault.quick) {
+    try { vault.key = await quickUnlock(cfg.body); } catch { await loadQuick(); }
+  }
+  if (!vault.key) {
+    const key = await askPassphrase(cfg.body);
+    if (!key || vault.key) return !!vault.key;
+    vault.key = key;
+  }
+  touchVault();
+  await openNames();
+  if (state.route.tab === 'secrets') renderSecrets();
+  return true;
+}
+
+function askPassphrase(vaultBody) {
+  return new Promise((resolve) => {
+    const input = el('input', { id: 'refPass', type: 'password', name: 'password', autocomplete: 'current-password', required: true });
+    const err = el('p', { class: 'error', role: 'alert', hidden: true });
+    const yes = el('button', { class: 'btn primary', type: 'submit', text: 'Unlock' });
+    const d = el('dialog', { class: 'sheet' });
+    const form = el('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      yes.disabled = true;
+      try {
+        resolve(await unlockVault(input.value, vaultBody));
+        d.close();
+      } catch (x) {
+        err.textContent = x.message;
+        err.hidden = false;
+        yes.disabled = false;
+        input.select();
+      }
+    } },
+    el('h2', { text: 'Unlock Secrets' }),
+    vaultUser(),
+    el('label', { for: 'refPass', text: 'Vault passphrase' }),
+    input, err,
+    el('div', { class: 'row end' },
+      el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => d.close() }),
+      yes));
+    d.append(form);
+    document.body.append(d);
+    d.addEventListener('close', () => { d.remove(); resolve(null); }, { once: true });
+    d.showModal();
+    input.focus();
+  });
 }
 
 const passInput = (id, label, autocomplete) =>

@@ -64,6 +64,7 @@ export function ago(ts) {
 export function snippet(md, len = 110) {
   return (md || '')
     .replace(/^---[\s\S]*?\n---\n?/, '')
+    .replace(/\{\{secret:[\w-]+(?:\|([^}\n]*))?\}\}/g, (_, l) => `🔒 ${l || 'secret'}`)
     .replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a)
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[[ xX]\]/g, '')
@@ -88,17 +89,22 @@ export function withStyle(node, props) {
   return node;
 }
 
-export function askName(title, value = '', yesLabel = 'Save') {
+// Asks for a name. With `where` (a list of <option>s), also asks where to put it and resolves with
+// { name, where } instead of just the name.
+export function askName(title, value = '', yesLabel = 'Save', where = null, whereLabel = 'Create in') {
   const d = $('#nameDialog');
   $('#nameTitle').textContent = title;
   $('#nameInput').value = value;
   $('#nameYes').textContent = yesLabel;
+  $('#nameWhereRow').hidden = !where;
+  if (where) { fill($('#nameWhere'), ...where); $('#nameWhereLabel').textContent = whereLabel; }
   d.returnValue = '';
   d.showModal();
   $('#nameInput').select();
   return new Promise((resolve) => d.addEventListener('close', () => {
     const v = $('#nameInput').value.trim().slice(0, 300);
-    resolve(d.returnValue === 'yes' && v ? v : null);
+    const ok = d.returnValue === 'yes' && v;
+    resolve(!ok ? null : where ? { name: v, where: $('#nameWhere').value } : v);
   }, { once: true }));
 }
 

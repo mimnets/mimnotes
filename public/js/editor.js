@@ -8,6 +8,7 @@ import { openDay, renderJournalList } from './journal.js';
 import { applyLayout, showBangla, switchBangla } from './layout.js';
 import { newNote, renderNotesList, showFolderTree } from './notes.js';
 import { openReminder } from './reminders.js';
+import { moveSelectionToSecrets } from './secretref.js';
 import { ancestors, byTitle, parentId, routeHash, setOpen } from './tree.js';
 import { $, actionSheet, ago, confirmDialog, el, fill, icon, longDay, normalizeUrl, noteTitle, plural, snippet, toast } from './ui.js';
 
@@ -86,6 +87,9 @@ export function renderDetail() {
           tool('task', 'To-do item', () => insertAtLineStart('- [ ] ')),
           tool('link', 'Insert link', insertLink),
           tool('attach', 'Add a file (picture, audio, PDF…)', attachFile),
+          tool('lock', 'Move the selected text to Secrets', () => moveSelectionToSecrets(
+            () => (state.editor?.id === id ? $('#bodyInput') : null),
+            () => { queueSave(); if (state.editor?.mode === 'read') setMode('read'); })),
         ),
         // When the note area is narrow (phone, or a wide list), the buttons marked wide-only move into ⋯.
         isJournal ? wide(tool('bell', 'Add a reminder for this day', () => openReminder(null, item.day))) : null,

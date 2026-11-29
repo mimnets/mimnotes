@@ -8,7 +8,7 @@ Everything works offline and syncs when you are back online. If one note is edit
 
 Each page has **its own folders**: Notes folders only show in Notes, Links folders in Links, and so on. Journal has no folders.
 
-- **New folder**: the folder button on the page. **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
+- **New folder**: the folder button on the page. The dialog has a **Create in** list: it starts at where you are (top level, the open folder, or the folder whose **⋯** you used), and you can pick any other folder or the top level. **⋯** on a folder: new folder inside, rename, move, move up/down, sort A–Z, delete.
 - **Order**: drag a folder or a note by its grip (six dots). Drop a note on a folder to move it there. **Sort A–Z** goes back to alphabetical.
 - Deleting a folder or note never deletes what is inside: it moves up one level.
 
@@ -44,6 +44,8 @@ API keys, passwords and variables, encrypted on your device with your Secrets pa
 
 - **Fingerprint / face unlock**: leave *Unlock with fingerprint or face on this device next time* ticked when you unlock.
 - **Change passphrase** on the unlocked page. Other devices then unlock with the new one.
+- **Secrets inside a note**: while editing, select the password or key and press the **lock** button in the toolbar. Name it and pick a Secrets folder. It is saved, encrypted, in Secrets, and the note keeps only a locked chip (`{{secret:…|name}}`). Click the chip in the note to unlock (fingerprint, one tap or the passphrase) and the value shows right there, with **Copy** and **Hide**. Locking Secrets (or the 10-minute auto-lock) hides it again. The chip's name is plain note text, so don't put anything secret in the name.
+  - Text you typed before moving it may still be in older backups or exports of that note.
 
 ## Trash
 

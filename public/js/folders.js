@@ -37,13 +37,19 @@ export async function newNoteHere(title = '') {
   newNote(typeof title === 'string' ? title : '', id);
 }
 
-// A new folder in `space` (a folder inside another one takes that folder's space).
+// A new folder in `space` (a folder inside another one takes that folder's space). `parent` is only
+// the suggested place: the dialog lets you pick any folder of that space, or the top level.
 export async function newFolder(parent = '', space = 'notes') {
   if (parent) space = folderSpace(sync.get(parent));
-  const name = await askName(parent ? `New folder in "${noteTitle(sync.get(parent))}"` : 'New folder', '', 'Create');
-  if (!name) return null;
-  const order = bottomOrder(parent, null, space); // folders put in order by hand: the new one goes at the bottom
   if (space === 'secrets' && !vault.key) { toast('Unlock Secrets first.'); return null; }
+  const where = folderOptions(parent, { space });
+  where[0].textContent = 'Top level';
+  const got = await askName('New folder', '', 'Create', where);
+  if (!got) return null;
+  const { name } = got;
+  parent = sync.get(got.where)?.type === 'folder' ? got.where : '';
+  for (const a of parent ? ancestors(sync.get(parent)) : []) setOpen(a.id, true); // show where it went
+  const order = bottomOrder(parent, null, space); // folders put in order by hand: the new one goes at the bottom
   const title = space === 'secrets' ? await sealName(name) : name; // Secrets folder names are encrypted
   const f = await sync.save({ type: 'folder', title, parent, meta: { space, ...(order !== null ? { order } : {}) } });
   if (parent) setOpen(parent, true);

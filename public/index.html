@@ -261,6 +261,10 @@
       <h2 id="nameTitle">Name</h2>
       <label for="nameInput" class="sr-only">Name</label>
       <input id="nameInput" type="text" maxlength="300" autocomplete="off">
+      <label id="nameWhereRow" class="name-where" hidden>
+        <span id="nameWhereLabel">Create in</span>
+        <select id="nameWhere"></select>
+      </label>
       <div class="row end">
         <button class="btn" value="cancel" formnovalidate>Cancel</button>
         <button id="nameYes" class="btn primary" value="yes">Save</button>

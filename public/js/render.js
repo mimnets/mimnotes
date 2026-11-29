@@ -4,6 +4,7 @@ import { Marked } from '../vendor/marked.esm.js';
 import DOMPurify from '../vendor/purify.es.mjs';
 import { sync } from './core.js';
 import { thumbImage, thumbUrl } from './thumbs.js';
+import { secretChip, secretRefExtension } from './secretref.js';
 import { icon } from './ui.js';
 
 const escapeHtml = (s) =>
@@ -31,7 +32,9 @@ const wikilink = {
   },
 };
 
-const marked = new Marked({ gfm: true, breaks: true, extensions: [wikilink] });
+// Made on first use: secretref.js is part of an import cycle, so it may not be loaded yet when this file is.
+let marked;
+const parser = () => (marked ||= new Marked({ gfm: true, breaks: true, extensions: [wikilink, secretRefExtension] }));
 
 export function youtubeId(href) {
   let u;
@@ -206,10 +209,13 @@ function stripFrontmatter(md) {
 }
 
 export function renderMarkdown(md, container) {
-  const html = DOMPurify.sanitize(marked.parse(stripFrontmatter(md || '')), {
+  const html = DOMPurify.sanitize(parser().parse(stripFrontmatter(md || '')), {
     FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'iframe'],
   });
   container.innerHTML = html;
+
+  // {{secret:…}} references: a locked chip that unlocks Secrets and shows the value in place.
+  container.querySelectorAll('span.secret-ref').forEach((s) => s.replaceWith(secretChip(s.dataset.secretId, s.dataset.label)));
 
   // Task list checkboxes become read-only marks; any other input is dropped.
   container.querySelectorAll('input').forEach((input) => {
