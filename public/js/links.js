@@ -415,7 +415,7 @@ function editLink(id) {
 async function deleteLink(id) {
   const l = sync.get(id);
   if (!l) return;
-  if (!(await confirmDialog('Delete link?', `${l.title || l.url} You can restore it from ⋯ → Trash for 30 days.`))) return;
+  if (!(await confirmDialog('Delete link?', `${l.title || l.url} You can restore it from ⋯ Settings → Tools → Trash for 30 days.`))) return;
   await sync.remove(id);
   renderLinkItems();
   toast('Link deleted');

@@ -303,7 +303,7 @@ async function deleteFile(id) {
   if (!f) return;
   const usedIn = notesUsing(id);
   const used = usedIn.length ? ` It is shown in ${usedIn.length === 1 ? `"${usedIn[0]}"` : `${usedIn.length} notes`}; there it will say "File not found".` : '';
-  if (!(await confirmDialog('Delete this file?', `"${f.title}" will be deleted on all your devices.${used} You can restore it from ⋯ → Trash for 30 days.`))) return;
+  if (!(await confirmDialog('Delete this file?', `"${f.title}" will be deleted on all your devices.${used} You can restore it from ⋯ Settings → Tools → Trash for 30 days.`))) return;
   await sync.remove(id);
   if (state.fileOpen === id) state.fileOpen = null;
   renderFileItems();
@@ -462,7 +462,7 @@ function sendBody(url, body, { onProgress, onSent, setXhr }) {
   });
 }
 
-const failText = (status, data) => (status === 413 ? (data?.error || 'Too large for the server or its proxy (see docs/troubleshooting.md, or ⋯ → Logs)') : data?.error || (status ? `Upload failed (${status})` : 'Upload failed: no connection to the server'));
+const failText = (status, data) => (status === 413 ? (data?.error || 'Too large for the server or its proxy (see docs/troubleshooting.md, or ⋯ Settings → Tools → Logs)') : data?.error || (status ? `Upload failed (${status})` : 'Upload failed: no connection to the server'));
 
 // One file to the server. Resolves with the new file item (already on this device); rejects with an Error
 // whose message can be shown (err.aborted when cancelled). Used by the Files page and by notes (attach.js).
@@ -478,7 +478,7 @@ export async function putFile(file, parent = '', onProgress = null, onXhr = null
   onXhr?.({ abort() { cancelled = true; current?.abort(); wake?.(); } });
   const stopIfCancelled = () => { if (cancelled) throw Object.assign(new Error('Cancelled'), { aborted: true }); };
 
-  // The log (⋯ → Logs): big uploads from start to end, a stall (no progress for 30 s), a long wait for the
+  // The log (⋯ Settings → Tools → Logs): big uploads from start to end, a stall (no progress for 30 s), a long wait for the
   // server's answer after a request was all sent (a proxy holding it), tries again, and every failure.
   const big = file.size >= 10 * 1048576;
   const t0 = Date.now();

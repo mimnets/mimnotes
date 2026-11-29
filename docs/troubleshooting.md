@@ -4,7 +4,7 @@
 
 ## Start with the Logs
 
-**⋯ → Logs** shows what the server and your devices noticed, newest first. Filters: **Problems**, **Uploads**, **Player**, **Server only**. **Copy** or **Download** to share it.
+**⋯ Settings → Tools → Logs** shows what the server and your devices noticed, newest first. Filters: **Problems**, **Uploads**, **Player**, **Server only**. **Copy** or **Download** to share it.
 
 Server lines are also in `docker compose logs mimnotes`.
 

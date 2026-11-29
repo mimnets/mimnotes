@@ -582,7 +582,7 @@ export async function deleteItem(id) {
   const kids = item.type === 'note' ? sync.list('note').filter((n) => parentId(n) === id) : [];
   const up = item.type === 'note' ? parentId(item) : '';
   const kidsText = kids.length ? ` Its ${plural(kids.length, 'sub-note')} will move up to ${up ? `"${noteTitle(sync.get(up))}"` : 'the top level'}.` : '';
-  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices.${kidsText} You can restore it from ⋯ → Trash for 30 days.`))) return;
+  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices.${kidsText} You can restore it from ⋯ Settings → Tools → Trash for 30 days.`))) return;
   for (const k of kids) await sync.save({ id: k.id, type: 'note', parent: up });
   if (ed?.id === id) {
     clearTimeout(ed.saveTimer);

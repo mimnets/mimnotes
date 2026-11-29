@@ -114,7 +114,7 @@ The very first time, it shows the welcome screen that makes your password and Se
 
 ## Everything else works the same
 
-[Google Drive backups](backups.md), [reminder notifications](reminders.md) (they need HTTPS, which Kiri gives you), uploads of big files (sent in 48 MB parts), and **⋯ → Logs** for [troubleshooting](troubleshooting.md).
+[Google Drive backups](backups.md), [reminder notifications](reminders.md) (they need HTTPS, which Kiri gives you), uploads of big files (sent in 48 MB parts), and **⋯ Settings → Tools → Logs** for [troubleshooting](troubleshooting.md).
 
 | Problem | What to do |
 | --- | --- |

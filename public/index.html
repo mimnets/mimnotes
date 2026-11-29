@@ -143,41 +143,73 @@
     <main id="detail" class="detail-pane"></main>
   </div>
 
-  <dialog id="menu" class="sheet dismissable">
+  <dialog id="menu" class="sheet dismissable settings-sheet" aria-labelledby="settingsTitle">
     <form method="dialog">
-      <h2>Options</h2>
-      <div id="menuStats" class="muted small"></div>
-      <div id="lookPanel" class="look-panel"></div>
-      <div class="menu-row">
-        <div><strong>Backup</strong><div id="backupInfo" class="muted small">No backup yet</div></div>
-        <div class="row-btns">
-          <button id="restoreBtn" class="btn" type="button">Restore…</button>
-          <button id="backupBtn" class="btn" type="button">Back up now</button>
+      <header class="settings-head">
+        <div>
+          <h2 id="settingsTitle">Settings</h2>
+          <div id="menuStats" class="muted small"></div>
         </div>
+        <button class="icon-btn" value="close" aria-label="Close settings" title="Close"><svg class="ic"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="settings-body">
+        <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+          <button type="button" role="tab" data-pane="look" id="tab-look" aria-controls="pane-look"><svg class="ic"><use href="#i-eye"/></svg><span>Appearance</span></button>
+          <button type="button" role="tab" data-pane="backup" id="tab-backup" aria-controls="pane-backup"><svg class="ic"><use href="#i-upload"/></svg><span>Backup</span></button>
+          <button type="button" role="tab" data-pane="remind" id="tab-remind" aria-controls="pane-remind"><svg class="ic"><use href="#i-bell"/></svg><span>Reminders</span></button>
+          <button type="button" role="tab" data-pane="account" id="tab-account" aria-controls="pane-account"><svg class="ic"><use href="#i-lock"/></svg><span>Account</span></button>
+          <button type="button" role="tab" data-pane="tools" id="tab-tools" aria-controls="pane-tools"><svg class="ic"><use href="#i-task"/></svg><span>Tools</span></button>
+        </nav>
+
+        <section class="settings-pane" role="tabpanel" id="pane-look" aria-labelledby="tab-look">
+          <div id="lookPanel" class="look-panel"></div>
+          <div class="set-row">
+            <div><strong>Menu position</strong><div class="muted small">This device only</div></div>
+            <button id="layoutBtn" class="btn small" type="button">Menu at top</button>
+          </div>
+        </section>
+
+        <section class="settings-pane" role="tabpanel" id="pane-backup" aria-labelledby="tab-backup" hidden>
+          <div class="set-row">
+            <div><strong>Backup on the server</strong><div id="backupInfo" class="muted small">No backup yet</div></div>
+            <div class="row-btns">
+              <button id="restoreBtn" class="btn small" type="button">Restore…</button>
+              <button id="backupBtn" class="btn small primary" type="button">Back up now</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div><strong>Google Drive</strong><div id="driveInfo" class="muted small">…</div></div>
+            <button id="driveBtn" class="btn small" type="button">Set up</button>
+          </div>
+          <p class="muted small set-note">A backup holds everything: notes, journal, links, the files list, secrets (still locked), reminders and settings.</p>
+        </section>
+
+        <section class="settings-pane" role="tabpanel" id="pane-remind" aria-labelledby="tab-remind" hidden>
+          <div class="set-row">
+            <div><strong>Notifications on this device</strong><div id="pushInfo" class="muted small">…</div></div>
+            <div class="row-btns">
+              <button id="pushTestBtn" class="btn small" type="button" hidden>Test</button>
+              <button id="pushBtn" class="btn small" type="button">Turn on</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div><strong>Email reminders</strong><div id="emailInfo" class="muted small">…</div></div>
+            <button id="emailBtn" class="btn small" type="button">Set up</button>
+          </div>
+        </section>
+
+        <section class="settings-pane" role="tabpanel" id="pane-account" aria-labelledby="tab-account" hidden>
+          <button id="passwordBtn" class="set-link" type="button"><svg class="ic"><use href="#i-key"/></svg><span>Change sign-in password</span><svg class="ic chev"><use href="#i-chev-right"/></svg></button>
+          <button id="installBtn" class="set-link" type="button" hidden><svg class="ic"><use href="#i-down"/></svg><span>Install app on this device</span><svg class="ic chev"><use href="#i-chev-right"/></svg></button>
+          <button id="logoutBtn" class="set-link danger-text" type="button"><svg class="ic"><use href="#i-back"/></svg><span>Sign out of this device</span></button>
+        </section>
+
+        <section class="settings-pane" role="tabpanel" id="pane-tools" aria-labelledby="tab-tools" hidden>
+          <button id="trashBtn" class="set-link" type="button"><svg class="ic"><use href="#i-trash"/></svg><span>Trash</span><svg class="ic chev"><use href="#i-chev-right"/></svg></button>
+          <button id="importBtn" class="set-link" type="button"><svg class="ic"><use href="#i-import"/></svg><span>Import notes</span><svg class="ic chev"><use href="#i-chev-right"/></svg></button>
+          <button id="logsBtn" class="set-link" type="button"><svg class="ic"><use href="#i-task"/></svg><span>Logs</span><svg class="ic chev"><use href="#i-chev-right"/></svg></button>
+        </section>
       </div>
-      <div class="menu-row">
-        <div><strong>Google Drive</strong><div id="driveInfo" class="muted small">…</div></div>
-        <button id="driveBtn" class="btn" type="button">Set up</button>
-      </div>
-      <div class="menu-row">
-        <div><strong>Notifications on this device</strong><div id="pushInfo" class="muted small">…</div></div>
-        <div class="row-btns">
-          <button id="pushTestBtn" class="btn" type="button" hidden>Test</button>
-          <button id="pushBtn" class="btn" type="button">Turn on</button>
-        </div>
-      </div>
-      <div class="menu-row">
-        <div><strong>Email reminders</strong><div id="emailInfo" class="muted small">…</div></div>
-        <button id="emailBtn" class="btn" type="button">Set up</button>
-      </div>
-      <button id="passwordBtn" class="btn wide" type="button"><svg class="ic"><use href="#i-lock"/></svg>Change sign-in password</button>
-      <button id="layoutBtn" class="btn wide" type="button">Menu at top</button>
-      <button id="logsBtn" class="btn wide" type="button"><svg class="ic"><use href="#i-task"/></svg>Logs</button>
-      <button id="trashBtn" class="btn wide" type="button"><svg class="ic"><use href="#i-trash"/></svg>Trash</button>
-      <button id="importBtn" class="btn wide" type="button"><svg class="ic"><use href="#i-import"/></svg>Import notes</button>
-      <button id="installBtn" class="btn wide" type="button" hidden>Install app on this device</button>
-      <button id="logoutBtn" class="btn wide danger-text" type="button">Sign out of this device</button>
-      <button class="btn wide" value="close">Close</button>
     </form>
   </dialog>
 

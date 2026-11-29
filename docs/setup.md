@@ -87,13 +87,13 @@ Save both (password manager, or **Download both as a text file**), tick **I have
 
 - Missed the hour? `docker compose restart mimnotes` and reload.
 - Prefer your own password? Put `APP_PASSWORD=…` in `.env`.
-- Change it later: **⋯ → Change sign-in password**.
+- Change it later: **⋯ Settings → Account → Change sign-in password**.
 - Forgot it: `rm data/auth.json && docker compose restart mimnotes`, then make a new one. Notes are not touched. A lost **Secrets passphrase** cannot be reset.
 
 ## 4. Install on your devices
 
 - **Android (Chrome)**: menu → *Install app*
-- **Windows / Mac (Chrome, Edge)**: install icon in the address bar, or **⋯ → Install app on this device**
+- **Windows / Mac (Chrome, Edge)**: install icon in the address bar, or **⋯ Settings → Account → Install app on this device**
 - **iPhone / iPad (Safari)**: Share → *Add to Home Screen*
 
 Then connect [Google Drive](backups.md) and turn on [reminders](reminders.md).

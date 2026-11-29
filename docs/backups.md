@@ -6,19 +6,19 @@ Every night at 02:00 (`BACKUP_TIME`) the server writes a backup to `./backups`. 
 
 ## Connect Google Drive
 
-**⋯ → Google Drive → Set up**:
+**⋯ Settings → Backup → Google Drive → Set up**:
 
 1. **Open Google sign-in**, choose your account, press **Allow**.
 2. Google then opens a page that **does not load** (address starting with `http://127.0.0.1:53682/…`). That is expected.
 3. Copy that whole address into the app and tap **Finish** (within 10 minutes).
 
-The app can only see the files it creates in your Drive. **⋯ → Back up now** backs up and uploads right away.
+The app can only see the files it creates in your Drive. **⋯ Settings → Backup → Back up now** backs up and uploads right away.
 
 ## What is in Drive
 
 Folder **mimnotes backup**:
 
-- `db/notes-YYYY-MM-DD.sqlite`: the full snapshot of each night, 30 days kept, including your settings (⋯ → Appearance). **This is the file to restore from.**
+- `db/notes-YYYY-MM-DD.sqlite`: the full snapshot of each night, 30 days kept, including your settings (⋯ Settings → Appearance). **This is the file to restore from.**
 - `markdown/`: notes in their folders, journal, `Links.md`, `Reminders.md`, `Files.md` (which file id is which file). Secrets are not in it.
 - `markdown-removed/YYYY-MM-DD/`: Markdown files deleted or changed that day, kept 30 days.
 - `files/`: your files except videos. A file deleted in the app is removed from Drive 30 days later.
@@ -27,7 +27,7 @@ A server with an empty database never uploads, so it cannot overwrite good copie
 
 ## Restore from a backup
 
-**In the app: ⋯ → Backup → Restore…** lists the backups in Google Drive and on the server. Pick one and confirm twice. The server:
+**In the app: ⋯ Settings → Backup → Restore…** lists the backups in Google Drive and on the server. Pick one and confirm twice. The server:
 
 1. downloads it (from Drive) and checks it is a sound mimnotes backup with data in it;
 2. saves the current data first (`data/restore/before-restore-….sqlite`, the last 5 kept). It is listed under **Saved before a restore**, so you can undo;

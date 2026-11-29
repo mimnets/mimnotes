@@ -1,4 +1,4 @@
-// ⋯ → Appearance: theme, text size, fonts and line width, applied as CSS variables on <html>, so
+// ⋯ Settings → Appearance: theme, text size, fonts and line width, applied as CSS variables on <html>, so
 // every page follows at once. Kept on the device (localStorage, read at start without waiting) and
 // in the synced settings item, so every device gets the same look and backups include it.
 import { sync } from './core.js';
@@ -87,24 +87,49 @@ export function takeSynced() {
 sync.addEventListener('change', (e) => { if (!e.detail?.ids || e.detail.ids.includes(SETTINGS_ID)) takeSynced(); });
 
 
+// Theme, text size and width are buttons you see at a glance; the fonts are lists, each option
+// shown in its own font where the browser allows it.
+const PILLS = { theme: true, size: true, width: true };
+const SIZE_LABEL = { 90: 'S', 100: 'M', 112.5: 'L', 125: 'XL', 140: 'XXL' };
+
 export function drawLookPanel() {
   const box = $('#lookPanel');
   if (!box) return;
   const look = load();
   const isEasy = Object.entries(EASY).every(([k, v]) => look[k] === v);
   const isDefault = Object.entries(DEFAULT).every(([k, v]) => look[k] === v);
+  const set = (k, v) => save({ ...load(), [k]: v });
+  const pills = (k) => {
+    const [label, opts] = CHOICES[k];
+    return el('div', { class: 'look-row' },
+      el('span', { class: 'look-label', id: `look-${k}`, text: label }),
+      el('div', { class: `look-pills look-${k}`, role: 'radiogroup', 'aria-labelledby': `look-${k}` },
+        opts.map(([v, text]) => el('button', {
+          type: 'button', role: 'radio', class: 'look-pill', 'data-v': v, 'aria-checked': String(look[k] === v),
+          title: text, 'aria-label': text, onclick: () => set(k, v),
+        }, k === 'theme' ? el('span', { class: `swatch swatch-${v}` }) : null,
+        el('span', { class: 'pill-text', text: k === 'size' ? SIZE_LABEL[v] : text })))));
+  };
+  const list = (k) => {
+    const [label, opts] = CHOICES[k];
+    return el('label', { class: 'look-row' },
+      el('span', { class: 'look-label', text: label }),
+      el('select', { onchange: (e) => set(k, e.target.value) },
+        opts.map(([v, text]) => el('option', { value: v, text, selected: look[k] === v, class: `font-${v}` }))));
+  };
   fill(box,
-    el('div', { class: 'look-head' },
-      el('strong', { text: 'Appearance' }),
+    el('div', { class: 'look-easy' },
+      el('div', {},
+        el('strong', { text: isEasy ? 'Easy on the eyes is on' : 'Easy on the eyes' }),
+        el('div', { class: 'muted small', text: 'Warm paper, an easy-to-read font, larger text and shorter lines.' })),
       el('div', { class: 'row-btns' },
-        isEasy ? null : el('button', { class: 'btn small', type: 'button', text: 'Easy on the eyes', title: 'Sepia, easy-to-read font, larger text, shorter lines', onclick: () => save({ ...EASY }) }),
-        isDefault ? null : el('button', { class: 'linkish', type: 'button', text: 'Reset', onclick: () => save({ ...DEFAULT }) }))),
-    el('div', { class: 'look-grid' },
-      ...Object.entries(CHOICES).map(([k, [label, opts]]) => el('label', {},
-        label,
-        el('select', { onchange: (e) => save({ ...load(), [k]: e.target.value }) },
-          opts.map(([v, text]) => el('option', { value: v, text, selected: look[k] === v })))))),
-    el('p', { class: 'muted small', text: 'Saved on this device only.' }));
+        isEasy ? null : el('button', { class: 'btn small', type: 'button', text: 'Use it', onclick: () => save({ ...EASY }) }),
+        isDefault ? null : el('button', { class: 'btn small', type: 'button', text: 'Reset', title: 'Back to the standard look', onclick: () => save({ ...DEFAULT }) }))),
+    pills('theme'),
+    pills('size'),
+    pills('width'),
+    el('div', { class: 'look-fonts' }, list('font'), list('read'), list('write')),
+    el('p', { class: 'muted small', text: 'Applies to all your devices.' }));
 }
 
 applyLook();

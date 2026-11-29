@@ -93,10 +93,10 @@ export async function openReminder(id = null, day = today()) {
   $('#remEmail').checked = r ? !!r.meta?.email : !!email?.ready;
   const hint = $('#remEmailHint');
   hint.hidden = !!email?.ready;
-  hint.textContent = 'Email is not set up yet: ⋯ → Email reminders. The reminder still alerts you in the app.';
+  hint.textContent = 'Email is not set up yet: ⋯ Settings → Reminders. The reminder still alerts you in the app.';
   $('#remPushHint').textContent = pushState.on
     ? 'This device also gets a notification, even when mimnotes is closed.'
-    : 'You also get an alert on this device while mimnotes is open. For alerts when it is closed: ⋯ → Notifications.';
+    : 'You also get an alert on this device while mimnotes is open. For alerts when it is closed: ⋯ Settings → Reminders.';
   // The time is clock time where the reminder was set (its tz); new ones use this device's time zone.
   const tz = validTz(r?.meta?.tz) ? r.meta.tz : validTz(localTz()) ? localTz() : '';
   const tzHint = $('#remTzHint');
@@ -106,7 +106,7 @@ export async function openReminder(id = null, day = today()) {
   del.hidden = !r;
   del.onclick = async () => {
     d.close('cancel');
-    if (!(await confirmDialog('Delete reminder?', `"${r.title}" will be deleted on all your devices. You can restore it from ⋯ → Trash for 30 days.`))) return;
+    if (!(await confirmDialog('Delete reminder?', `"${r.title}" will be deleted on all your devices. You can restore it from ⋯ Settings → Tools → Trash for 30 days.`))) return;
     await sync.remove(r.id);
     refreshList();
     toast('Reminder deleted');

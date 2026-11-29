@@ -23,7 +23,9 @@ Each page has **its own folders**: Notes folders only show in Notes, Links folde
 
 ## Appearance
 
-**⋯ → Appearance**: theme (same as device, light, **sepia**, dark), text size, app font, note font, writing font and note width (Narrow to Full width; **Wide** is the default). **Keep-style (Roboto)** is the default app font, like Google Keep. **Easy on the eyes** sets sepia, an easy-to-read font, larger text and shorter lines in one tap; **Reset** goes back.
+**⋯ Settings** opens on the section used last: **Appearance**, **Backup**, **Reminders**, **Account** (password, install, sign out) and **Tools** (Trash, Import, Logs).
+
+**⋯ Settings → Appearance** (applies to all your devices): theme (same as device, light, **sepia**, dark), text size (S to XXL), app font, note font, writing font and note width (Narrow to Full width; **Wide** is the default). **Keep-style (Roboto)** is the default app font, like Google Keep. **Easy on the eyes** sets sepia, an easy-to-read font, larger text and shorter lines in one tap; **Reset** goes back.
 
 Appearance is saved with your notes, so every device gets the same look and it is in the backups.
 
@@ -64,11 +66,11 @@ API keys, passwords and variables, encrypted on your device with your Secrets pa
 
 ## Trash
 
-**⋯ → Trash**: anything deleted in the last 30 days (notes, journal days, links, files, secrets, folders, reminders). **Restore** brings it back on every device; **Delete forever** removes it now.
+**⋯ Settings → Tools → Trash**: anything deleted in the last 30 days (notes, journal days, links, files, secrets, folders, reminders). **Restore** brings it back on every device; **Delete forever** removes it now.
 
 ## Logs
 
-**⋯ → Logs**: what the server and your devices noticed (uploads, the music player, sync, backups, errors). See [Troubleshooting](troubleshooting.md).
+**⋯ Settings → Tools → Logs**: what the server and your devices noticed (uploads, the music player, sync, backups, errors). See [Troubleshooting](troubleshooting.md).
 
 ## Bangla typing
 
@@ -83,8 +85,8 @@ Capital `O` gives ো. Passwords, links, tags and web addresses are left alone. 
 
 ## Import
 
-**⋯ → Import notes**: Obsidian, Logseq, Notion, Bear, Joplin, Evernote, Google Keep, Simplenote, Markdown/text/HTML files and .zip exports. Folders and sub-pages are kept. Notes already here are moved into their folders, not copied.
+**⋯ Settings → Tools → Import notes**: Obsidian, Logseq, Notion, Bear, Joplin, Evernote, Google Keep, Simplenote, Markdown/text/HTML files and .zip exports. Folders and sub-pages are kept. Notes already here are moved into their folders, not copied.
 
 ## More room
 
-Drag the divider to resize the list, hide the list, collapse the sidebar, or **⋯ → Menu at top**.
+Drag the divider to resize the list, hide the list, collapse the sidebar, or **⋯ Settings → Appearance → Menu position**.

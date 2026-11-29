@@ -1,4 +1,4 @@
-// Options menu: backup, change sign-in password, sign out, install.
+// Settings (⋯): tabs for appearance, backup, reminders, account and tools; the last tab used opens again.
 import { api } from './sync.js';
 import { generatePassphrase } from './vault.js';
 import { forgetQuickUnlock } from './quickunlock.js';
@@ -17,10 +17,41 @@ function describeBackup(b) {
   return `Last backup ${ago(Date.parse(b.at))} · ${b.notes} notes, ${b.journal} journal, ${b.links} links${b.reminders ? `, ${b.reminders} reminders` : ''}`;
 }
 
+const TAB_KEY = 'mimnotes.settingsTab';
+function showPane(name, focus = false) {
+  const tabs = [...document.querySelectorAll('.settings-tabs [role="tab"]')];
+  const tab = tabs.find((t) => t.dataset.pane === name) || tabs[0];
+  for (const t of tabs) {
+    const on = t === tab;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+    $(`#pane-${t.dataset.pane}`).hidden = !on;
+  }
+  localStorage.setItem(TAB_KEY, tab.dataset.pane);
+  if (focus) tab.focus();
+}
+document.querySelector('.settings-tabs').addEventListener('click', (e) => {
+  const t = e.target.closest('[role="tab"]');
+  if (t) showPane(t.dataset.pane);
+});
+// Arrow keys move between tabs (Up/Down in the side list, Left/Right on top).
+document.querySelector('.settings-tabs').addEventListener('keydown', (e) => {
+  const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  const to = step ? (i + step + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+  if (to < 0) return;
+  e.preventDefault();
+  showPane(tabs[to].dataset.pane, true);
+});
+showPane(localStorage.getItem(TAB_KEY) || 'look');
+
 $('#menuBtn').addEventListener('click', async () => {
   const counts = { note: sync.list('note').length, journal: sync.list('journal').length, link: sync.list('link').length, folder: foldersIn('notes').length };
-  $('#menuStats').textContent = `${counts.note} notes in ${plural(counts.folder, 'folder')} · ${counts.journal} journal entries · ${counts.link} links on this device`;
+  $('#menuStats').textContent = `${counts.note} notes in ${plural(counts.folder, 'folder')} · ${counts.journal} journal entries · ${counts.link} links`;
   $('#menu').showModal();
+  document.querySelector('.settings-tabs [aria-selected="true"]')?.focus();
   showPushInfo();
   try {
     const { data } = await api.me();

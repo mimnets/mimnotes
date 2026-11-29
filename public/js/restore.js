@@ -44,7 +44,7 @@ export async function openRestore() {
   ];
   fill(body,
     list.pending ? el('p', { class: 'warn', text: 'A restore is waiting for the server to restart.' }) : null,
-    ...section('Google Drive', list.drive, list.driveError || (list.drive === null ? 'Google Drive is not connected (⋯ → Google Drive).' : 'No backups in Drive yet.')),
+    ...section('Google Drive', list.drive, list.driveError || (list.drive === null ? 'Google Drive is not connected (Settings → Backup → Google Drive).' : 'No backups in Drive yet.')),
     ...section('On this server', list.server, 'No backups on the server yet.'),
     ...(list.safety?.length ? section('Saved before a restore', list.safety, '') : []));
 }
