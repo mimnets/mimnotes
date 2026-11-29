@@ -71,13 +71,21 @@ function tagEditor(initial, context) {
     if (tag && !tags.includes(tag) && tags.length < 20) tags.push(tag);
     draw();
   };
+  // The chips are swapped in front of the box; the box itself never moves, because taking it out
+  // of the page (even for a moment) blurs it, and blur turns what was typed into a tag.
+  chosen.append(input);
   const draw = () => {
-    const hadFocus = document.activeElement === input;
-    fill(chosen, ...tags.map((t) => el('button', {
-      type: 'button', class: 'tag on', title: 'Remove tag', 'aria-label': `Remove tag ${t}`,
-      onclick: () => { tags.splice(tags.indexOf(t), 1); draw(); },
-    }, `#${t}`, el('span', { class: 'tag-x', 'aria-hidden': 'true', text: '×' }))), input);
+    for (const b of [...chosen.querySelectorAll('.tag')]) b.remove();
+    for (const t of tags) {
+      input.before(el('button', {
+        type: 'button', class: 'tag on', title: 'Remove tag', 'aria-label': `Remove tag ${t}`,
+        onclick: () => { tags.splice(tags.indexOf(t), 1); draw(); input.focus(); },
+      }, `#${t}`, el('span', { class: 'tag-x', 'aria-hidden': 'true', text: '×' })));
+    }
     input.placeholder = tags.length ? 'Add tag' : 'Tags: type and press Enter';
+    suggest();
+  };
+  const suggest = () => {
     const known = tagCounts().map(([t]) => t);
     const typed = cleanTag(input.value);
     const list = typed
@@ -85,24 +93,28 @@ function tagEditor(initial, context) {
       : suggestTags(context(), known).filter((t) => !tags.includes(t));
     fill(sugg, ...(list.length
       ? [el('span', { class: 'muted small', text: typed ? 'Used before:' : 'Suggested:' }),
-         ...list.map((t) => el('button', { type: 'button', class: 'tag', onclick: () => { add(t); input.value = ''; draw(); } }, `+ ${t}`))]
+         ...list.map((t) => el('button', { type: 'button', class: 'tag', onclick: () => { input.value = ''; add(t); input.focus(); } }, `+ ${t}`))]
       : []));
-    if (hadFocus) input.focus();
   };
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault(); // never submit the form from here
-      if (input.value.trim()) { add(input.value); input.value = ''; draw(); }
+      if (input.value.trim()) { const v = input.value; input.value = ''; add(v); }
     } else if (e.key === 'Backspace' && !input.value && tags.length) {
       tags.pop();
       draw();
     }
   });
-  input.addEventListener('input', draw);
-  input.addEventListener('blur', () => { if (input.value.trim()) { add(input.value); input.value = ''; draw(); } });
+  input.addEventListener('input', suggest);
+  const node = el('div', { class: 'tag-editor' }, chosen, sugg);
+  // Leaving the tag area keeps what was typed; a click on a suggestion or a chip inside it does not.
+  input.addEventListener('blur', (e) => {
+    if (node.contains(e.relatedTarget)) return;
+    if (input.value.trim()) { const v = input.value; input.value = ''; add(v); }
+  });
   draw();
   return {
-    node: el('div', { class: 'tag-editor' }, chosen, sugg),
+    node,
     get: () => { if (input.value.trim()) { add(input.value); input.value = ''; } return [...tags]; },
     refresh: draw,
   };
