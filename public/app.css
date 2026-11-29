@@ -951,3 +951,20 @@ a.file-tab { text-decoration: none; }
 .data-table .cell-name > :last-child, .data-table td.col-name > .link-title, .data-table td.col-name > .secret-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 .data-table td.col-opt, .data-table td.col-date, .data-table td.col-num { white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .table-wrap, .file-table, .link-table, .secret-table { max-width: 100%; min-width: 0; }
+
+/* ---------- Files: browsing folders (files.js) ---------- */
+
+.file-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: 0 0 10px; min-width: 0; }
+.file-crumbs .crumb { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted); font: inherit; padding: 4px 8px; border-radius: 8px; cursor: pointer; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-crumbs .crumb:hover { background: var(--panel-2); color: var(--accent); }
+.file-crumbs .crumb.current { color: var(--text); font-weight: 600; }
+.file-crumbs .crumb .ic { width: 16px; height: 16px; }
+.file-crumbs .crumb-sep { color: var(--muted); }
+.file-crumbs .icon-btn { width: 34px; height: 34px; }
+.file-list > .file-row, .file-list > .folder-empty { margin-left: calc(var(--depth, 0) * 28px); }
+.file-row.folder-row { grid-template-columns: 24px 40px minmax(0, 1fr) auto; padding-left: 4px; }
+.file-row.folder-row .file-name { font-weight: 600; }
+.file-icon.kind-folder, .media-icon.kind-folder { color: var(--accent); }
+.folder-empty { margin: 0 0 0 12px; padding: 2px 10px; }
+.data-table tr.folder-row .file-name { font-weight: 600; }
+@media (max-width: 700px) { .file-list > .file-row, .file-list > .folder-empty { margin-left: calc(var(--depth, 0) * 14px); } }

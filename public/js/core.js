@@ -9,7 +9,7 @@ export const state = {
   route: { tab: 'notes', id: null },
   query: { notes: '', journal: '', links: '', secrets: '', files: '' },
   fileSection: ['audio', 'docs', 'media'].includes(localStorage.getItem('mimnotes.fileSection')) ? localStorage.getItem('mimnotes.fileSection') : 'docs',
-  fileFolder: 'all',
+  fileFolder: '', // the Files folder you are in ('' = the top)
   fileOpen: null, // file shown/playing in the Files page
   linkFilter: 'all',
   linkFolder: 'all', // 'all', '' (not in a folder) or a folder id

@@ -160,7 +160,7 @@ async function deleteFolder(id) {
   await sync.remove(id);
   setOpen(id, false);
   if (state.linkFolder === id) state.linkFolder = 'all';
-  if (state.fileFolder === id) state.fileFolder = 'all';
+  if (state.fileFolder === id) state.fileFolder = up; // Files: you were in it, now you are where it was
   if (state.currentFolder === id) setCurrentFolder(up);
   if (vault.folder === id) vault.folder = 'all';
   toast('Folder deleted');

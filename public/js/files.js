@@ -4,13 +4,13 @@
 // The bytes stay on the server (/api/files/<id>); only the list syncs and works offline.
 import { searchBox } from './app.js';
 import { newId, state, sync } from './core.js';
-import { folderFilter, moveItem } from './folders.js';
+import { folderMenu, moveItem, newFolder } from './folders.js';
 import { enqueue, isPlaying, nowPlaying, playerEvents, playList, togglePlay } from './player.js';
 import { bottomOrder } from './reorder.js';
 import { thumbFromFile, thumbImage, thumbVideo } from './thumbs.js';
 import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
-import { foldersIn, inFolder, liveFilter, parentId, pathLabel, pathOrNone } from './tree.js';
-import { $, actionSheet, ago, askName, confirmDialog, el, fill, icon, listHeader, matches, toast } from './ui.js';
+import { ancestors, byPosition, foldersIn, inFolder, liveFilter, openSet, parentId, pathLabel, pathOrNone, setOpen } from './tree.js';
+import { $, actionSheet, ago, askName, confirmDialog, el, fill, icon, listHeader, matches, toast, withStyle } from './ui.js';
 
 const uploads = new Map(); // temp id -> { name, size, loaded, xhr, error }
 let maxMb = 500;
@@ -31,7 +31,8 @@ export function fileSize(n = 0) {
 
 export function renderFiles() {
   state.editor = null;
-  state.fileFolder = liveFilter(state.fileFolder, 'files');
+  const where = liveFilter(state.fileFolder || '', 'files');
+  state.fileFolder = where === 'all' ? '' : where; // a folder deleted meanwhile: back to the top
   const picker = el('input', { type: 'file', multiple: true, hidden: true, id: 'filePicker', onchange: (e) => { uploadFiles([...e.target.files]); e.target.value = ''; } });
   // A whole folder with its sub-folders (the browser lets you pick one folder at a time; drop several at once).
   const folderPicker = el('input', { type: 'file', multiple: true, hidden: true, id: 'folderPicker', onchange: (e) => {
@@ -41,7 +42,7 @@ export function renderFiles() {
   folderPicker.webkitdirectory = true;
   const canPickFolder = 'webkitdirectory' in folderPicker && !/iPhone|iPad|iPod/.test(navigator.userAgent);
   const counts = { audio: 0, docs: 0, media: 0 };
-  for (const f of sync.list('file')) if (state.fileFolder === 'all' || inFolder(f, state.fileFolder)) counts[sectionOf(f)]++;
+  for (const f of sync.list('file')) if (under(f, state.fileFolder)) counts[sectionOf(f)]++; // here and in the folders inside
   const tabs = el('div', { class: 'file-tabs', role: 'tablist', 'aria-label': 'Kind of file' },
     SECTIONS.map(([k, label, ic]) => el('a', {
       role: 'tab', href: `#/files/${k}`,
@@ -49,7 +50,7 @@ export function renderFiles() {
       'aria-selected': String(state.fileSection === k),
       onclick: () => { state.query.files = ''; },
     }, icon(ic), el('span', { text: label }), el('span', { class: 'file-tab-n', text: String(counts[k]) }))));
-  const into = state.fileFolder === 'all' ? '' : state.fileFolder;
+  const into = state.fileFolder;
   fill($('#detail'),
     el('div', { class: 'links-page files-page' },
       listHeader(SECTIONS.find(([k]) => k === state.fileSection)[1], el('div', { class: 'head-actions' },
@@ -59,10 +60,11 @@ export function renderFiles() {
       folderPicker,
       el('p', { class: 'muted small files-hint' },
         `PDFs, audio, video, pictures or any other file, up to ${maxMb} MB each. Drop files or folders (several at once) anywhere on this page; folders keep their sub-folders. `,
-        `New files go to ${into ? `“${sync.get(into)?.title || 'Untitled'}”` : 'no folder'} (the folder picked below). Videos are kept on your server only, not copied to Google Drive.`),
+        `New files go to ${into ? `“${sync.get(into)?.title || 'Untitled'}”` : 'no folder'} (the folder you are in). Videos are kept on your server only, not copied to Google Drive.`),
       el('div', { id: 'uploadList', class: 'upload-list' }),
       tabs,
-      el('div', { class: 'links-tools' }, folderFilter(state.fileFolder, (v) => { state.fileFolder = v; renderFiles(); }, 'files'), searchBox('files', { audio: 'Search audio', docs: 'Search documents', media: 'Search photos and videos' }[state.fileSection]), el('div', { id: 'viewSlot' })),
+      el('div', { id: 'fileCrumbsSlot' }),
+      el('div', { class: 'links-tools' }, searchBox('files', { audio: 'Search audio', docs: 'Search documents', media: 'Search photos and videos' }[state.fileSection]), el('div', { id: 'viewSlot' })),
       el('div', { id: 'fileItems', class: 'file-list' }),
     ),
   );
@@ -84,6 +86,66 @@ const fileViews = (section) => ({
   sort: section === 'audio' ? 'name' : 'date',
 });
 
+// Files are browsed like folders on a computer: where you are (state.fileFolder: '' = the top) shows
+// its folders first, then the files directly in it. Click a folder to go in; in the List view a folder
+// can also be opened in place (▸). Search looks through all folders. Each section shows the folders
+// that hold its kind of file, and empty folders (so a new folder never seems to vanish).
+const filesOf = (section) => sync.list('file').filter((f) => sectionOf(f) === section);
+const under = (f, fid) => !fid || inFolder(f, fid); // in folder fid or any folder inside it ('' = everywhere)
+const childFolders = (pid) => foldersIn('files').filter((x) => parentId(x) === pid).sort(byPosition);
+
+function folderStats(fid, sectionFiles) {
+  const n = sectionFiles.filter((f) => inFolder(f, fid)).length;
+  const any = n || sync.list('file').some((f) => inFolder(f, fid));
+  return { n, show: n > 0 || !any };
+}
+
+export function enterFolder(id) {
+  state.fileFolder = id || '';
+  state.fileOpen = null;
+  state.query.files = '';
+  renderFiles();
+  window.scrollTo?.(0, 0);
+}
+
+// Files › Trip 2026 › Day 1, with New folder and the current folder's options.
+function crumbs() {
+  const here = state.fileFolder ? sync.get(state.fileFolder) : null;
+  const path = here ? [...ancestors(here), here] : [];
+  return el('nav', { class: 'file-crumbs', 'aria-label': 'Folder' },
+    here ? el('button', { class: 'icon-btn', type: 'button', title: 'Up one folder', 'aria-label': 'Up one folder', onclick: () => enterFolder(parentId(here)) }, icon('back')) : null,
+    el('button', { class: `crumb${here ? '' : ' current'}`, type: 'button', onclick: () => enterFolder('') }, icon('home'), 'Files'),
+    ...path.flatMap((f, i) => [
+      el('span', { class: 'crumb-sep', 'aria-hidden': 'true', text: '›' }),
+      el('button', { class: `crumb${i === path.length - 1 ? ' current' : ''}`, type: 'button', 'aria-current': i === path.length - 1 ? 'location' : null, onclick: () => enterFolder(f.id) }, f.title || 'Untitled'),
+    ]),
+    el('button', { class: 'icon-btn', type: 'button', title: 'New folder here', 'aria-label': 'New folder here', onclick: async () => { if (await newFolder(state.fileFolder || '', 'files')) renderFiles(); } }, icon('folder-plus')),
+    here ? el('button', { class: 'icon-btn', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${here.title}`, onclick: () => folderMenu(here.id) }, icon('menu')) : null);
+}
+
+const countText = (n) => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+function folderRow(f, depth, stats, draw) {
+  const open = openSet.has(f.id);
+  return withStyle(el('div', { class: 'file-row folder-row', 'data-id': f.id },
+    el('button', { class: 'tree-chev', type: 'button', 'aria-expanded': String(open), 'aria-label': `${open ? 'Close' : 'Open'} ${f.title} here`, title: open ? 'Close' : 'Show what is inside here', onclick: () => { setOpen(f.id, !open); draw(); } }, icon(open ? 'chev-down' : 'chev-right')),
+    el('span', { class: 'file-icon kind-folder' }, icon(open ? 'folder-open' : 'folder')),
+    el('div', { class: 'file-main' },
+      el('button', { class: 'file-name', type: 'button', title: `Go into ${f.title}`, onclick: () => enterFolder(f.id) }, f.title || 'Untitled'),
+      el('span', { class: 'file-meta', text: stats.n ? countText(stats.n) : 'Empty' })),
+    el('div', { class: 'file-actions' },
+      el('button', { class: 'icon-btn', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${f.title}`, onclick: () => folderMenu(f.id) }, icon('menu')))), { '--depth': depth });
+}
+
+function folderTile(f, stats) {
+  return el('div', { class: 'media-tile folder-tile', 'data-id': f.id },
+    el('button', { class: 'media-open', type: 'button', title: f.title, 'aria-label': `Open folder ${f.title}`, onclick: () => enterFolder(f.id) },
+      el('span', { class: 'media-icon kind-folder' }, icon('folder'), el('span', { class: 'small', text: stats.n ? countText(stats.n) : 'Empty' }))),
+    el('div', { class: 'media-caption' },
+      el('span', { class: 'media-name', text: f.title || 'Untitled' }),
+      el('button', { class: 'icon-btn media-more', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${f.title}`, onclick: () => folderMenu(f.id) }, icon('menu'))));
+}
+
 export function renderFileItems() {
   const box = $('#fileItems');
   if (!box) return;
@@ -92,43 +154,69 @@ export function renderFileItems() {
   const page = `files.${section}`;
   const cfg = fileViews(section);
   const { view } = viewOf(page, cfg);
+  const here = state.fileFolder || '';
   fill($('#viewSlot'), viewBar(page, cfg, renderFileItems));
-  const all = sync.list('file').filter((f) => sectionOf(f) === section);
-  const files = sorted(all
-    .filter((f) => state.fileFolder === 'all' || inFolder(f, state.fileFolder))
-    .filter((f) => matches(q, f.title)), page, cfg);
+  fill($('#fileCrumbsSlot'), crumbs());
+  const all = filesOf(section);
+  // Searching looks everywhere (inside the folder you are in, and its folders); otherwise: this folder only.
+  const files = sorted(q ? all.filter((f) => under(f, here) && matches(q, f.title)) : all.filter((f) => parentId(f) === here), page, cfg);
+  const folders = q ? [] : childFolders(here).map((f) => ({ f, stats: folderStats(f.id, all) })).filter((x) => x.stats.show);
   box.className = { list: 'file-list', grid: 'media-grid', table: 'file-table' }[view];
-  if (!files.length) {
+  if (!files.length && !folders.length) {
     const none = { audio: 'No audio yet. Upload music, recordings or podcasts.', docs: 'No documents yet. Upload PDFs or any other files.', media: 'No photos or videos yet. Upload some, or drop them here.' }[section];
-    fill(box, el('p', { class: 'empty', text: all.length ? 'Nothing matches.' : none }));
+    fill(box, el('p', { class: 'empty', text: q ? 'Nothing matches.' : here ? 'This folder is empty. Upload files or drop them here.' : all.length ? 'Nothing here.' : none }));
     return;
   }
-  // The tracks shown, in the order shown: what Play all / Shuffle / tapping a track puts in the queue.
-  const tracks = files.filter(isTrack).map((f) => f.id);
+  // Play all / Shuffle: the tracks here and in the folders inside, folder by folder, in the chosen order.
+  const deep = q ? files : sorted(all.filter((f) => under(f, here)), page, cfg).sort((a, b) => pathLabel(a).localeCompare(pathLabel(b), undefined, { numeric: true }));
+  const tracks = deep.filter(isTrack).map((f) => f.id);
+  const inside = !q && tracks.some((id) => parentId(sync.get(id)) !== here);
   const bar = tracks.length
     ? el('div', { class: 'audio-actions' },
         el('button', { class: 'btn small', type: 'button', onclick: () => playList(tracks, 0, { shuffle: false }) }, icon('play-solid'), 'Play all'),
         el('button', { class: 'btn small', type: 'button', onclick: () => playList(tracks, 0, { shuffle: true }) }, icon('shuffle'), 'Shuffle'),
-        el('span', { class: 'muted small', text: `${tracks.length} track${tracks.length === 1 ? '' : 's'}${state.fileFolder !== 'all' || q ? ' shown' : ''}` }))
+        el('span', { class: 'muted small', text: `${tracks.length} track${tracks.length === 1 ? '' : 's'}${inside ? ', with the folders inside' : q ? ' found' : ''}` }))
     : null;
-  if (view === 'grid') return fill(box, bar, ...files.map((f) => mediaTile(f, files, tracks)));
+  if (view === 'grid') {
+    return fill(box, bar, ...folders.map(({ f, stats }) => folderTile(f, stats)), ...files.map((f) => mediaTile(f, files, tracks)));
+  }
   if (view === 'table') {
     const playing = (f) => nowPlaying() === f.id && isPlaying();
-    return fill(box, bar, dataTable(page, cfg, files, [
-      { key: 'name', label: 'Name', cls: 'col-name', cell: (f) => el('span', { class: 'cell-name' }, el('span', { class: `file-icon small kind-${kindOf(f)}` }, icon(ICON[kindOf(f)])), fileName(f, files, tracks, 'viewer')) },
-      { key: 'kind', label: 'Type', cls: 'col-opt', cell: (f) => (f.meta?.ext || kindOf(f)).toUpperCase() },
-      { key: 'size', label: 'Size', cls: 'col-num', cell: (f) => fileSize(f.meta?.size) },
-      { key: 'folder', label: 'Folder', cls: 'col-opt', cell: (f) => pathLabel(f) || '—' },
-      { key: 'date', label: 'Added', cls: 'col-date', cell: (f) => shortDate(f.createdAt) },
+    const rows = [...folders.map(({ f, stats }) => ({ ...f, stats })), ...files];
+    const isFolder = (x) => x.type === 'folder';
+    return fill(box, bar, dataTable(page, cfg, rows, [
+      { key: 'name', label: 'Name', cls: 'col-name', cell: (x) => (isFolder(x)
+        ? el('span', { class: 'cell-name' }, el('span', { class: 'file-icon small kind-folder' }, icon('folder')), el('button', { class: 'file-name', type: 'button', title: `Go into ${x.title}`, onclick: () => enterFolder(x.id) }, x.title || 'Untitled'))
+        : el('span', { class: 'cell-name' }, el('span', { class: `file-icon small kind-${kindOf(x)}` }, icon(ICON[kindOf(x)])), fileName(x, files, tracks, 'viewer'))) },
+      { key: 'kind', label: 'Type', cls: 'col-opt', cell: (x) => (isFolder(x) ? 'Folder' : (x.meta?.ext || kindOf(x)).toUpperCase()) },
+      { key: 'size', label: 'Size', cls: 'col-num', cell: (x) => (isFolder(x) ? (x.stats.n ? countText(x.stats.n) : 'Empty') : fileSize(x.meta?.size)) },
+      { key: 'folder', label: 'Folder', cls: 'col-opt', cell: (x) => pathLabel(x) || '—' },
+      { key: 'date', label: 'Added', cls: 'col-date', cell: (x) => shortDate(x.createdAt) },
     ], renderFileItems, {
-      rowAttrs: (f) => ({ class: nowPlaying() === f.id ? 'now-playing' : '' }),
-      actions: (f) => el('span', { class: 'row-btns' },
-        isTrack(f) ? el('button', { class: 'icon-btn', type: 'button', title: playing(f) ? 'Pause' : 'Play', 'aria-label': `${playing(f) ? 'Pause' : 'Play'} ${f.title}`, onclick: () => playTrack(f.id, tracks) }, icon(playing(f) ? 'pause' : 'play-solid')) : null,
-        el('a', { class: 'icon-btn', href: fileUrl(f.id, true), download: f.title, title: 'Download', 'aria-label': `Download ${f.title}` }, icon('import')),
-        el('button', { class: 'icon-btn', type: 'button', title: 'More', 'aria-label': `More for ${f.title}`, onclick: () => fileMenu(f.id) }, icon('menu'))),
+      rowAttrs: (x) => ({ class: isFolder(x) ? 'folder-row' : nowPlaying() === x.id ? 'now-playing' : '' }),
+      actions: (x) => (isFolder(x)
+        ? el('span', { class: 'row-btns' }, el('button', { class: 'icon-btn', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${x.title}`, onclick: () => folderMenu(x.id) }, icon('menu')))
+        : el('span', { class: 'row-btns' },
+          isTrack(x) ? el('button', { class: 'icon-btn', type: 'button', title: playing(x) ? 'Pause' : 'Play', 'aria-label': `${playing(x) ? 'Pause' : 'Play'} ${x.title}`, onclick: () => playTrack(x.id, tracks) }, icon(playing(x) ? 'pause' : 'play-solid')) : null,
+          el('a', { class: 'icon-btn', href: fileUrl(x.id, true), download: x.title, title: 'Download', 'aria-label': `Download ${x.title}` }, icon('import')),
+          el('button', { class: 'icon-btn', type: 'button', title: 'More', 'aria-label': `More for ${x.title}`, onclick: () => fileMenu(x.id) }, icon('menu')))),
     }));
   }
-  fill(box, bar, ...files.map((f) => fileRow(f, tracks, files)));
+  // List: folders (each can be opened in place, with what is inside it indented), then the files.
+  const out = [];
+  const addLevel = (levelFolders, levelFiles, depth) => {
+    for (const { f, stats } of levelFolders) {
+      out.push(folderRow(f, depth, stats, renderFileItems));
+      if (!openSet.has(f.id)) continue;
+      const kids = childFolders(f.id).map((x) => ({ f: x, stats: folderStats(x.id, all) })).filter((x) => x.stats.show);
+      const kidFiles = sorted(all.filter((x) => parentId(x) === f.id), page, cfg);
+      if (!kids.length && !kidFiles.length) out.push(withStyle(el('p', { class: 'muted small folder-empty', text: 'Empty' }), { '--depth': depth + 1 }));
+      addLevel(kids, kidFiles, depth + 1);
+    }
+    for (const x of levelFiles) out.push(withStyle(fileRow(x, tracks, levelFiles), { '--depth': depth }));
+  };
+  addLevel(folders, files, 0);
+  fill(box, bar, ...out);
 }
 
 // The name of a file as something to click: play (audio), open (PDF), show (picture/video: inside the
@@ -166,7 +254,7 @@ function fileRow(f, tracks, shown) {
     el('span', { class: `file-icon kind-${kind}` }, icon(ICON[kind])),
     el('div', { class: 'file-main' },
       name,
-      el('span', { class: 'file-meta' }, `${fileSize(f.meta?.size)} · ${ago(f.createdAt)}`, kind === 'video' ? ' · server only' : '', ' ', pathOrNone(f)),
+      el('span', { class: 'file-meta' }, `${fileSize(f.meta?.size)} · ${ago(f.createdAt)}`, kind === 'video' ? ' · server only' : '', ' ', (state.query.files || '').trim() ? pathOrNone(f) : null), // the folder only in search results (otherwise you are in it)
     ),
     el('div', { class: 'file-actions' },
       track ? el('button', { class: 'icon-btn', type: 'button', title: playing ? 'Pause' : 'Play', 'aria-label': `${playing ? 'Pause' : 'Play'} ${f.title}`, onclick: () => playTrack(f.id, tracks) }, icon(playing ? 'pause' : 'play-solid')) : null,
@@ -296,7 +384,7 @@ export async function uploadFiles(entries) {
   entries = entries.map((e) => (e instanceof File ? { file: e, dirs: [] } : e)).filter((e) => !JUNK.test(e.file.name));
   if (!entries.length) return;
   if (!navigator.onLine) return toast('You are offline: uploading needs the server.');
-  const base = state.fileFolder === 'all' ? '' : state.fileFolder;
+  const base = state.fileFolder || '';
   const folders = await makeFolders(new Set(entries.map((e) => e.dirs.join('/')).filter(Boolean)), base);
   if (!active && !queue.length) Object.assign(batch, { total: 0, done: 0, failed: 0, folders: batch.folders });
   for (const { file, dirs } of entries) {
