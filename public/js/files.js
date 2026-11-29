@@ -7,7 +7,9 @@ import { newId, state, sync } from './core.js';
 import { folderFilter, moveItem } from './folders.js';
 import { enqueue, isPlaying, nowPlaying, playerEvents, playList, togglePlay } from './player.js';
 import { bottomOrder } from './reorder.js';
-import { inFolder, liveFilter, parentId, pathOrNone } from './tree.js';
+import { thumbFromFile, thumbImage, thumbVideo } from './thumbs.js';
+import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
+import { foldersIn, inFolder, liveFilter, parentId, pathLabel, pathOrNone } from './tree.js';
 import { $, actionSheet, ago, askName, confirmDialog, el, fill, icon, listHeader, matches, toast } from './ui.js';
 
 const uploads = new Map(); // temp id -> { name, size, loaded, xhr, error }
@@ -29,7 +31,7 @@ export function fileSize(n = 0) {
 
 export function renderFiles() {
   state.editor = null;
-  state.fileFolder = liveFilter(state.fileFolder);
+  state.fileFolder = liveFilter(state.fileFolder, 'files');
   const picker = el('input', { type: 'file', multiple: true, hidden: true, id: 'filePicker', onchange: (e) => { uploadFiles([...e.target.files]); e.target.value = ''; } });
   // A whole folder with its sub-folders (the browser lets you pick one folder at a time; drop several at once).
   const folderPicker = el('input', { type: 'file', multiple: true, hidden: true, id: 'folderPicker', onchange: (e) => {
@@ -60,7 +62,7 @@ export function renderFiles() {
         `New files go to ${into ? `“${sync.get(into)?.title || 'Untitled'}”` : 'no folder'} (the folder picked below). Videos are kept on your server only, not copied to Google Drive.`),
       el('div', { id: 'uploadList', class: 'upload-list' }),
       tabs,
-      el('div', { class: 'links-tools' }, folderFilter(state.fileFolder, (v) => { state.fileFolder = v; renderFiles(); }), searchBox('files', { audio: 'Search audio', docs: 'Search documents', media: 'Search photos and videos' }[state.fileSection])),
+      el('div', { class: 'links-tools' }, folderFilter(state.fileFolder, (v) => { state.fileFolder = v; renderFiles(); }, 'files'), searchBox('files', { audio: 'Search audio', docs: 'Search documents', media: 'Search photos and videos' }[state.fileSection]), el('div', { id: 'viewSlot' })),
       el('div', { id: 'fileItems', class: 'file-list' }),
     ),
   );
@@ -68,24 +70,37 @@ export function renderFiles() {
   renderFileItems();
 }
 
+// List / Grid / Table and the order, chosen per section (views.js).
+const fileViews = (section) => ({
+  views: [['list', 'List', 'list'], ['grid', 'Grid', 'grid'], ['table', 'Table', 'table']],
+  sorts: {
+    name: { label: 'Name', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (f) => f.title },
+    date: { label: 'Added', desc: 'newest first', asc: 'oldest first', first: 'desc', get: (f) => f.createdAt },
+    size: { label: 'Size', desc: 'largest first', asc: 'smallest first', first: 'desc', get: (f) => f.meta?.size || 0 },
+    kind: { label: 'Type', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (f) => (f.meta?.ext || kindOf(f)).toUpperCase() },
+    folder: { label: 'Folder', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (f) => pathLabel(f) },
+  },
+  view: section === 'media' ? 'grid' : 'list',
+  sort: section === 'audio' ? 'name' : 'date',
+});
+
 export function renderFileItems() {
   const box = $('#fileItems');
   if (!box) return;
   const q = (state.query.files || '').trim().toLowerCase();
   const section = state.fileSection;
+  const page = `files.${section}`;
+  const cfg = fileViews(section);
+  const { view } = viewOf(page, cfg);
+  fill($('#viewSlot'), viewBar(page, cfg, renderFileItems));
   const all = sync.list('file').filter((f) => sectionOf(f) === section);
-  const files = all
+  const files = sorted(all
     .filter((f) => state.fileFolder === 'all' || inFolder(f, state.fileFolder))
-    .filter((f) => matches(q, f.title))
-    .sort((a, b) => (section === 'audio' ? a.title.localeCompare(b.title, undefined, { numeric: true }) : b.createdAt - a.createdAt));
-  box.className = section === 'media' ? 'media-grid' : 'file-list';
+    .filter((f) => matches(q, f.title)), page, cfg);
+  box.className = { list: 'file-list', grid: 'media-grid', table: 'file-table' }[view];
   if (!files.length) {
     const none = { audio: 'No audio yet. Upload music, recordings or podcasts.', docs: 'No documents yet. Upload PDFs or any other files.', media: 'No photos or videos yet. Upload some, or drop them here.' }[section];
     fill(box, el('p', { class: 'empty', text: all.length ? 'Nothing matches.' : none }));
-    return;
-  }
-  if (section === 'media') {
-    fill(box, ...files.map((f, i) => mediaTile(f, files, i)));
     return;
   }
   // The tracks shown, in the order shown: what Play all / Shuffle / tapping a track puts in the queue.
@@ -96,7 +111,40 @@ export function renderFileItems() {
         el('button', { class: 'btn small', type: 'button', onclick: () => playList(tracks, 0, { shuffle: true }) }, icon('shuffle'), 'Shuffle'),
         el('span', { class: 'muted small', text: `${tracks.length} track${tracks.length === 1 ? '' : 's'}${state.fileFolder !== 'all' || q ? ' shown' : ''}` }))
     : null;
-  fill(box, bar, ...files.map((f) => fileRow(f, tracks)));
+  if (view === 'grid') return fill(box, bar, ...files.map((f) => mediaTile(f, files, tracks)));
+  if (view === 'table') {
+    const playing = (f) => nowPlaying() === f.id && isPlaying();
+    return fill(box, bar, dataTable(page, cfg, files, [
+      { key: 'name', label: 'Name', cls: 'col-name', cell: (f) => el('span', { class: 'cell-name' }, el('span', { class: `file-icon small kind-${kindOf(f)}` }, icon(ICON[kindOf(f)])), fileName(f, files, tracks, 'viewer')) },
+      { key: 'kind', label: 'Type', cls: 'col-opt', cell: (f) => (f.meta?.ext || kindOf(f)).toUpperCase() },
+      { key: 'size', label: 'Size', cls: 'col-num', cell: (f) => fileSize(f.meta?.size) },
+      { key: 'folder', label: 'Folder', cls: 'col-opt', cell: (f) => pathLabel(f) || '—' },
+      { key: 'date', label: 'Added', cls: 'col-date', cell: (f) => shortDate(f.createdAt) },
+    ], renderFileItems, {
+      rowAttrs: (f) => ({ class: nowPlaying() === f.id ? 'now-playing' : '' }),
+      actions: (f) => el('span', { class: 'row-btns' },
+        isTrack(f) ? el('button', { class: 'icon-btn', type: 'button', title: playing(f) ? 'Pause' : 'Play', 'aria-label': `${playing(f) ? 'Pause' : 'Play'} ${f.title}`, onclick: () => playTrack(f.id, tracks) }, icon(playing(f) ? 'pause' : 'play-solid')) : null,
+        el('a', { class: 'icon-btn', href: fileUrl(f.id, true), download: f.title, title: 'Download', 'aria-label': `Download ${f.title}` }, icon('import')),
+        el('button', { class: 'icon-btn', type: 'button', title: 'More', 'aria-label': `More for ${f.title}`, onclick: () => fileMenu(f.id) }, icon('menu'))),
+    }));
+  }
+  fill(box, bar, ...files.map((f) => fileRow(f, tracks, files)));
+}
+
+// The name of a file as something to click: play (audio), open (PDF), show (picture/video: inside the
+// row in the list, in the full-screen viewer in the table), or download.
+function fileName(f, shown, tracks, mode = 'row') {
+  const kind = kindOf(f);
+  const open = state.fileOpen === f.id;
+  const playable = (kind === 'video' || kind === 'image') && f.meta?.view !== false; // e.g. SVG, HEIC, MKV: download only
+  if (isTrack(f)) {
+    const playing = nowPlaying() === f.id && isPlaying();
+    return el('button', { class: 'file-name', type: 'button', title: playing ? 'Pause' : 'Play', onclick: () => playTrack(f.id, tracks) }, f.title);
+  }
+  if (kind === 'pdf' && f.meta?.view !== false) return el('a', { class: 'file-name', href: fileUrl(f.id), target: '_blank', rel: 'noopener', title: 'Open in a new tab' }, f.title);
+  if (playable && mode === 'viewer') return el('button', { class: 'file-name', type: 'button', title: kind === 'image' ? 'Show' : 'Play', onclick: () => openViewer(shown.filter((x) => viewable(x) && ['image', 'video'].includes(kindOf(x))), f.id) }, f.title);
+  if (playable) return el('button', { class: 'file-name', type: 'button', 'aria-expanded': String(open), title: open ? 'Close' : kind === 'image' ? 'Show' : 'Play', onclick: () => toggleOpen(f.id) }, f.title);
+  return el('a', { class: 'file-name', href: fileUrl(f.id, true), download: f.title, title: 'Download' }, f.title);
 }
 
 const isTrack = (f) => kindOf(f) === 'audio' && f.meta?.view !== false;
@@ -106,20 +154,14 @@ function playTrack(id, tracks) {
   playList(tracks, tracks.indexOf(id));
 }
 
-function fileRow(f, tracks) {
+function fileRow(f, tracks, shown) {
   const kind = kindOf(f);
   const open = state.fileOpen === f.id;
   const track = isTrack(f);
   const current = nowPlaying() === f.id;
   const playing = current && isPlaying();
   const playable = (kind === 'video' || kind === 'image') && f.meta?.view !== false; // e.g. SVG, HEIC, MKV: download only
-  const name = track
-    ? el('button', { class: 'file-name', type: 'button', title: playing ? 'Pause' : 'Play', onclick: () => playTrack(f.id, tracks) }, f.title)
-    : kind === 'pdf' && f.meta?.view !== false
-    ? el('a', { class: 'file-name', href: fileUrl(f.id), target: '_blank', rel: 'noopener', title: 'Open in a new tab' }, f.title)
-    : playable
-      ? el('button', { class: 'file-name', type: 'button', 'aria-expanded': String(open), title: open ? 'Close' : kind === 'image' ? 'Show' : 'Play', onclick: () => toggleOpen(f.id) }, f.title)
-      : el('a', { class: 'file-name', href: fileUrl(f.id, true), download: f.title, title: 'Download' }, f.title);
+  const name = fileName(f, shown, tracks);
   return el('div', { class: `file-row${open ? ' open' : ''}${current ? ' now-playing' : ''}`, 'data-id': f.id },
     el('span', { class: `file-icon kind-${kind}` }, icon(ICON[kind])),
     el('div', { class: 'file-main' },
@@ -170,11 +212,19 @@ async function renameFile(id) {
 async function deleteFile(id) {
   const f = sync.get(id);
   if (!f) return;
-  if (!(await confirmDialog('Delete this file?', `"${f.title}" will be deleted on all your devices. The server keeps it 30 more days, then removes it.`))) return;
+  const usedIn = notesUsing(id);
+  const used = usedIn.length ? ` It is shown in ${usedIn.length === 1 ? `"${usedIn[0]}"` : `${usedIn.length} notes`}; there it will say "File not found".` : '';
+  if (!(await confirmDialog('Delete this file?', `"${f.title}" will be deleted on all your devices.${used} You can restore it from ⋯ → Trash for 30 days.`))) return;
   await sync.remove(id);
   if (state.fileOpen === id) state.fileOpen = null;
   renderFileItems();
   toast('Deleted');
+}
+
+// Titles of the notes and journal days that show this file.
+export function notesUsing(id) {
+  const ref = `/api/files/${id}`;
+  return [...sync.list('note'), ...sync.list('journal')].filter((n) => n.body?.includes(ref)).map((n) => (n.type === 'journal' ? n.day : n.title || 'Untitled'));
 }
 
 // ---------- uploading ----------
@@ -228,11 +278,11 @@ async function makeFolders(paths, base) {
     for (const name of names) {
       key = key ? `${key}/${name}` : name;
       if (ids.has(key)) { parent = ids.get(key); continue; }
-      const same = sync.list('folder').find((f) => parentId(f) === parent && f.title.trim().toLowerCase() === name.trim().toLowerCase());
+      const same = foldersIn('files').find((f) => parentId(f) === parent && f.title.trim().toLowerCase() === name.trim().toLowerCase());
       if (same) parent = same.id;
       else {
-        const order = bottomOrder(parent);
-        parent = (await sync.save({ type: 'folder', title: name.slice(0, 300), parent, ...(order !== null ? { meta: { order } } : {}) })).id;
+        const order = bottomOrder(parent, null, 'files');
+        parent = (await sync.save({ type: 'folder', title: name.slice(0, 300), parent, meta: { space: 'files', ...(order !== null ? { order } : {}) } })).id;
         batch.folders++;
       }
       ids.set(key, parent);
@@ -295,45 +345,59 @@ function finished() {
   if (state.route.tab === 'files') renderFiles();
 }
 
-function send(key, u) {
-  return new Promise((resolve) => {
-    const { file, parent } = u;
-    u.state = 'sending';
+// One file to the server. Resolves with the new file item (already on this device); rejects with an Error
+// whose message can be shown (err.aborted when cancelled). Used by the Files page and by notes (attach.js).
+export function putFile(file, parent = '', onProgress = null, onXhr = null) {
+  return new Promise((resolve, reject) => {
+    if (file.size > maxMb * 1048576) return reject(new Error(`Larger than ${maxMb} MB`));
+    if (!file.size) return reject(new Error('The file is empty'));
     const id = newId();
     const xhr = new XMLHttpRequest();
-    u.xhr = xhr;
+    onXhr?.(xhr);
     xhr.open('PUT', `/api/files/${id}?name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`);
     xhr.setRequestHeader('X-Notes-App', '1');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    let last = 0;
-    xhr.upload.onprogress = (e) => {
-      u.loaded = e.loaded;
-      if (Date.now() - last > 250) { last = Date.now(); renderUploads(); }
-    };
+    xhr.upload.onprogress = (e) => onProgress?.(e.loaded);
     xhr.onload = async () => {
       let data = null;
       try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
       if (xhr.status === 200 && data?.item) {
-        uploads.delete(key);
-        batch.done++;
         await sync.storeServer(data.item);
         sync.emit('change', { ids: [data.item.id], remote: true });
         sync.schedulePush(500);
-        if (batch.total <= 1) {
-          const sec = sectionOf(data.item);
-          const label = SECTIONS.find(([k]) => k === sec)[1];
-          toast(sec === state.fileSection ? `Uploaded ${file.name}` : `Uploaded ${file.name} to ${label} (Files → ${label})`);
-        }
+        const { kind, view } = data.item.meta || {};
+        if (view && (kind === 'image' || kind === 'video')) thumbFromFile(data.item.id, file, kind); // in the background
+        resolve(data.item);
       } else {
-        fail(u, xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`);
+        reject(new Error(xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`));
       }
-      renderUploads();
-      resolve();
     };
-    xhr.onerror = () => { fail(u, 'Upload failed: no connection to the server'); renderUploads(); resolve(); };
-    xhr.onabort = () => resolve();
+    xhr.onerror = () => reject(new Error('Upload failed: no connection to the server'));
+    xhr.onabort = () => reject(Object.assign(new Error('Cancelled'), { aborted: true }));
     xhr.send(file);
   });
+}
+
+async function send(key, u) {
+  u.state = 'sending';
+  let last = 0;
+  try {
+    const item = await putFile(u.file, u.parent, (loaded) => {
+      u.loaded = loaded;
+      if (Date.now() - last > 250) { last = Date.now(); renderUploads(); }
+    }, (xhr) => { u.xhr = xhr; });
+    uploads.delete(key);
+    batch.done++;
+    if (batch.total <= 1) {
+      const sec = sectionOf(item);
+      const label = SECTIONS.find(([k]) => k === sec)[1];
+      toast(sec === state.fileSection ? `Uploaded ${u.file.name}` : `Uploaded ${u.file.name} to ${label} (Files → ${label})`);
+    }
+  } catch (err) {
+    if (err.aborted) return;
+    fail(u, err.message);
+  }
+  renderUploads();
 }
 
 // Everything dropped: files, and folders read with all their sub-folders.
@@ -360,19 +424,25 @@ async function droppedEntries(roots, files) {
 
 const viewable = (f) => f.meta?.view !== false; // HEIC, MKV, SVG… can only be downloaded
 
-function mediaTile(f, list, i) {
+// A tile in the grid: a thumbnail for pictures and videos, a big icon for everything else.
+function mediaTile(f, list, tracks = []) {
   const kind = kindOf(f);
-  const thumb = !viewable(f)
-    ? el('span', { class: 'media-icon' }, icon(ICON[kind]), el('span', { class: 'small', text: (f.meta?.ext || '').toUpperCase() }))
-    : kind === 'image'
-      ? el('img', { src: fileUrl(f.id), alt: '', loading: 'lazy', decoding: 'async' })
-      : el('video', { src: `${fileUrl(f.id)}#t=0.5`, preload: 'metadata', muted: true, playsinline: true, tabindex: '-1' });
-  if (thumb.tagName !== 'SPAN') thumb.addEventListener('error', () => thumb.replaceWith(el('span', { class: 'media-icon' }, icon(ICON[kind]))), { once: true });
-  return el('div', { class: `media-tile kind-${kind}`, 'data-id': f.id },
-    el('button', {
-      class: 'media-open', type: 'button', title: f.title, 'aria-label': `${viewable(f) ? 'Open' : 'Download'} ${f.title}`,
-      onclick: () => (viewable(f) ? openViewer(list.filter(viewable), f.id) : downloadFile(f)),
-    }, thumb, kind === 'video' ? el('span', { class: 'media-badge' }, icon('play-solid')) : null),
+  const media = kind === 'image' || kind === 'video';
+  const failed = (node) => node.replaceWith(el('span', { class: 'media-icon' }, icon(ICON[kind])));
+  const thumb = !viewable(f) || !media
+    ? el('span', { class: `media-icon kind-${kind}` }, icon(ICON[kind]), el('span', { class: 'small', text: (f.meta?.ext || '').toUpperCase() }))
+    : kind === 'image' ? thumbImage(f.id, '', failed) : thumbVideo(f.id, failed);
+  const open = () => {
+    if (isTrack(f)) return playTrack(f.id, tracks);
+    if (media && viewable(f)) return openViewer(list.filter((x) => viewable(x) && ['image', 'video'].includes(kindOf(x))), f.id);
+    if (kind === 'pdf' && viewable(f)) return window.open(fileUrl(f.id), '_blank', 'noopener');
+    downloadFile(f);
+  };
+  const verb = isTrack(f) ? 'Play' : (media || kind === 'pdf') && viewable(f) ? 'Open' : 'Download';
+  const playingNow = nowPlaying() === f.id && isPlaying();
+  return el('div', { class: `media-tile kind-${kind}${nowPlaying() === f.id ? ' now-playing' : ''}`, 'data-id': f.id },
+    el('button', { class: 'media-open', type: 'button', title: f.title, 'aria-label': `${verb} ${f.title}`, onclick: open },
+      thumb, kind === 'video' || isTrack(f) ? el('span', { class: 'media-badge' }, icon(playingNow ? 'pause' : 'play-solid')) : null),
     el('div', { class: 'media-caption' },
       el('span', { class: 'media-name', text: f.title }),
       el('button', { class: 'icon-btn media-more', type: 'button', title: 'More', 'aria-label': `More for ${f.title}`, onclick: () => fileMenu(f.id) }, icon('menu')),
@@ -406,7 +476,7 @@ async function fileMenu(id) {
 const viewerState = { list: [], i: 0 };
 let viewerDialog = null;
 
-function openViewer(list, id) {
+export function openViewer(list, id) {
   viewerState.list = list.map((f) => f.id);
   viewerState.i = Math.max(0, viewerState.list.indexOf(id));
   if (!viewerDialog) {

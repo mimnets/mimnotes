@@ -73,7 +73,10 @@ export function snippet(md, len = 110) {
     .slice(0, len);
 }
 
-export const noteTitle = (n) => n.title?.trim() || 'Untitled';
+// Secrets folders have encrypted names ("enc:…"); sealed.js tells how to show them.
+export const isSealed = (t) => typeof t === 'string' && t.startsWith('enc:');
+export const titleHooks = { sealed: null };
+export const noteTitle = (n) => (n.type === 'folder' && isSealed(n.title) ? titleHooks.sealed?.(n.title) || 'Locked folder' : n.title?.trim() || 'Untitled');
 
 export const matches = (q, ...fields) => !q || fields.some((f) => (f || '').toLowerCase().includes(q));
 

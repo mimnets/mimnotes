@@ -1,6 +1,10 @@
-// Markdown to safe HTML, with [[wiki links]], YouTube players and link cards. Images are not shown.
+// Markdown to safe HTML, with [[wiki links]], YouTube players, link cards and files from the Files page
+// (/api/files/<id>: pictures, videos, audio and file cards). Other images are not shown.
 import { Marked } from '../vendor/marked.esm.js';
 import DOMPurify from '../vendor/purify.es.mjs';
+import { sync } from './core.js';
+import { thumbImage, thumbUrl } from './thumbs.js';
+import { icon } from './ui.js';
 
 const escapeHtml = (s) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -106,6 +110,96 @@ export function linkCard(href, title = '', note = '') {
   return a;
 }
 
+// ---------- files in notes ----------
+// In the text a file is a Markdown link to /api/files/<id>: ![name](…) shows it (picture, video, audio),
+// [name](…) on its own line is a card, inside a sentence a plain link. The name shown is always the
+// file's current name. Clicks on [data-file-id] are handled by the editor (attach.js: openFileFrom).
+
+const FILE_RE = /^\/api\/files\/([A-Za-z0-9_-]{8,64})(?:[?#].*)?$/;
+export const fileIdOf = (url) => FILE_RE.exec(url || '')?.[1] || null;
+const fileHref = (id, dl = false) => `/api/files/${encodeURIComponent(id)}${dl ? '?dl=1' : ''}`;
+const FILE_ICON = { pdf: 'pdf', audio: 'audio', video: 'video', image: 'image', other: 'file' };
+const kb = (n = 0) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const viewable = (f) => f.meta?.view !== false;
+
+// How a file opens from a note: shown in the viewer, played, opened in a tab, or downloaded.
+export function fileAction(f) {
+  const k = f.meta?.kind || 'other';
+  if (!viewable(f)) return 'download';
+  if (k === 'image' || k === 'video') return 'view';
+  if (k === 'audio') return 'play';
+  if (k === 'pdf') return 'open';
+  return 'download';
+}
+
+// A link (or card) that opens the file the right way. The href works on its own too (new tab / download).
+function fileLink(f, node) {
+  const act = fileAction(f);
+  node.href = fileHref(f.id, act === 'download');
+  node.dataset.fileId = f.id;
+  node.dataset.fileAct = act;
+  if (act === 'download') node.setAttribute('download', f.title);
+  else { node.target = '_blank'; node.rel = 'noopener'; }
+  return node;
+}
+
+function missingFile(name) {
+  const span = document.createElement('span');
+  span.className = 'no-image';
+  span.textContent = `File not found${name ? `: ${name}` : ''} (deleted, or not synced yet)`;
+  return span;
+}
+
+function fileCard(f) {
+  const k = f.meta?.kind || 'other';
+  const act = fileAction(f);
+  const a = fileLink(f, document.createElement('a'));
+  a.className = `link-card file-card kind-${k}`;
+  const badge = document.createElement('span');
+  badge.className = 'link-badge';
+  badge.append(icon(act === 'play' ? 'play-solid' : FILE_ICON[k] || 'file'));
+  const text = document.createElement('span');
+  text.className = 'link-text';
+  const t = document.createElement('span');
+  t.className = 'link-title';
+  t.textContent = f.title;
+  const h = document.createElement('span');
+  h.className = 'link-host';
+  h.textContent = `${kb(f.meta?.size)} · ${{ play: 'Play', view: k === 'video' ? 'Play' : 'Show', open: 'Open', download: 'Download' }[act]}`;
+  text.append(t, h);
+  a.append(badge, text);
+  return a;
+}
+
+// ![name](/api/files/<id>): pictures and videos inline, everything else as a card.
+function fileEmbed(f) {
+  const k = f.meta?.kind || 'other';
+  if (!viewable(f) || (k !== 'image' && k !== 'video')) return fileCard(f);
+  const wrap = document.createElement('span');
+  wrap.className = `note-media kind-${k}`;
+  if (k === 'video') {
+    const v = document.createElement('video');
+    v.src = fileHref(f.id);
+    v.controls = true;
+    v.preload = 'metadata';
+    v.poster = thumbUrl(f.id);
+    v.playsInline = true;
+    v.title = f.title;
+    v.addEventListener('error', () => wrap.replaceWith(fileCard(f)), { once: true });
+    wrap.append(v);
+    return wrap;
+  }
+  const a = fileLink(f, document.createElement('a'));
+  a.className = 'note-image';
+  a.title = `${f.title} · open`;
+  // The thumbnail (fast on mobile data); tapping opens the full picture in the viewer.
+  a.append(thumbImage(f.id, f.title, () => wrap.replaceWith(fileCard(f))));
+  wrap.append(a);
+  return wrap;
+}
+
+const fileItem = (id) => (sync.get(id)?.type === 'file' ? sync.get(id) : null);
+
 function stripFrontmatter(md) {
   const m = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   return m ? md.slice(m[0].length) : md;
@@ -129,14 +223,32 @@ export function renderMarkdown(md, container) {
   });
 
   container.querySelectorAll('img').forEach((img) => {
+    const fid = fileIdOf(img.getAttribute('src'));
+    if (fid) {
+      const f = fileItem(fid);
+      return img.replaceWith(f ? fileEmbed(f) : missingFile(img.alt));
+    }
     const span = document.createElement('span');
     span.className = 'no-image';
-    span.textContent = `Image not shown${img.alt ? `: ${img.alt}` : ''}`;
+    // A file still going up from this note (attach.js puts ![Uploading name…](uploading:…) there).
+    span.textContent = /^Uploading .+…$/.test(img.alt) ? img.alt : `Image not shown${img.alt ? `: ${img.alt}` : ''}`;
     img.replaceWith(span);
   });
 
+  // Links to files: a card when alone on a line, otherwise a plain link that opens the file.
   container.querySelectorAll('a[href]').forEach((a) => {
-    if (a.classList.contains('wikilink')) return;
+    const fid = fileIdOf(a.getAttribute('href'));
+    if (!fid || a.closest('.note-media, .file-card')) return;
+    const f = fileItem(fid);
+    if (!f) return a.replaceWith(missingFile(a.textContent.trim()));
+    const p = a.parentElement;
+    const alone = p?.tagName === 'P' && [...p.childNodes].every((n) => n === a || n.nodeName === 'BR' || (n.nodeType === 3 && !n.textContent.trim()));
+    if (alone) p.replaceWith(fileCard(f));
+    else fileLink(f, a);
+  });
+
+  container.querySelectorAll('a[href]').forEach((a) => {
+    if (a.classList.contains('wikilink') || a.dataset.fileId) return;
     const href = a.getAttribute('href');
     if (!/^https?:/i.test(href)) return;
     a.target = '_blank';
@@ -146,7 +258,7 @@ export function renderMarkdown(md, container) {
   // A paragraph holding only one link becomes a YouTube player or a link card.
   container.querySelectorAll('p').forEach((p) => {
     const nodes = [...p.childNodes].filter((n) => !(n.nodeType === 3 && !n.textContent.trim()) && n.nodeName !== 'BR');
-    if (nodes.length !== 1 || nodes[0].nodeName !== 'A') return;
+    if (nodes.length !== 1 || nodes[0].nodeName !== 'A' || nodes[0].dataset.fileId) return;
     const a = nodes[0];
     const href = a.getAttribute('href') || '';
     if (!/^https?:/i.test(href)) return;

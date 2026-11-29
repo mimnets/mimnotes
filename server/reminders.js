@@ -5,7 +5,7 @@
 // REMINDER_EMAIL_FROM in .env are used when nothing was saved in the app.
 import fs from 'node:fs';
 import path from 'node:path';
-import { lastOccurrence } from '../public/js/remind.js';
+import { lastOccurrence, validTz } from '../public/js/remind.js';
 
 const CATCH_UP = 6 * 3600 * 1000; // after the server was down, still send reminder emails up to 6 hours late
 const PUSH_CATCH_UP = 3600 * 1000; // notifications are only useful close to the time: up to 1 hour late
@@ -116,7 +116,9 @@ export class Reminders {
       if (!when) continue;
       const late = now - when;
       const key = when.toISOString();
-      const time = when.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+      // Written in the reminder's own time zone (where it was set), not the server's.
+      const zone = validTz(r.meta?.tz) ? { timeZone: r.meta.tz } : {};
+      const time = when.toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', ...zone });
 
       // Push: every reminder, to every device that turned notifications on.
       if (pushOn && late <= PUSH_CATCH_UP && !this.store.wasSent(r.id, `push@${key}`)) {

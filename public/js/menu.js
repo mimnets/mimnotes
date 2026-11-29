@@ -9,6 +9,7 @@ import { flushEditor } from './editor.js';
 import { showLogin } from './login.js';
 import { disablePush, showPushInfo } from './notifications.js';
 import { lockVault } from './secrets.js';
+import { foldersIn } from './tree.js';
 import { $, ago, confirmDialog, copyValue, el, fill, icon, plural, toast } from './ui.js';
 
 function describeBackup(b) {
@@ -17,7 +18,7 @@ function describeBackup(b) {
 }
 
 $('#menuBtn').addEventListener('click', async () => {
-  const counts = { note: sync.list('note').length, journal: sync.list('journal').length, link: sync.list('link').length, folder: sync.list('folder').length };
+  const counts = { note: sync.list('note').length, journal: sync.list('journal').length, link: sync.list('link').length, folder: foldersIn('notes').length };
   $('#menuStats').textContent = `${counts.note} notes in ${plural(counts.folder, 'folder')} · ${counts.journal} journal entries · ${counts.link} links on this device`;
   $('#menu').showModal();
   showPushInfo();

@@ -15,7 +15,6 @@ export const state = {
   linkFolder: 'all', // 'all', '' (not in a folder) or a folder id
   linkTag: '', // show only links with this tag
   currentFolder: localStorage.getItem('mimnotes.folder') || '', // where New puts notes
-  notesView: localStorage.getItem('mimnotes.notesView') === 'recent' ? 'recent' : 'tree',
   editor: null, // { id, type, day, draft, dirty, mode }
   fullWindow: localStorage.getItem('mimnotes.fullWindow') === '1',
 };

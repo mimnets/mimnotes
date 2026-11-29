@@ -33,9 +33,10 @@ function run(args, { timeout = 30 * 60 * 1000 } = {}) {
 const lastLines = (s, n = 3) => s.trim().split('\n').slice(-n).join(' ').replace(/\s+/g, ' ').slice(0, 400);
 
 export class Drive {
-  constructor({ configDir, backupDir, remote = 'gdrive', dest = 'mimnotes backup', keepDays = 30, every = 3600, hasData = () => true, filesDir = null, fileList = () => [], log = console.log }) {
+  constructor({ configDir, backupDir, remote = 'gdrive', dest = 'mimnotes backup', keepDays = 30, every = 3600, hasData = () => true, filesDir = null, fileList = () => [], removedFileList = () => [], log = console.log }) {
     this.hasData = hasData;
     this.filesDir = filesDir;
+    this.removedFileList = removedFileList;
     this.fileList = fileList;
     this.configDir = configDir;
     this.conf = path.join(configDir, 'rclone.conf');
@@ -211,12 +212,18 @@ export class Drive {
         // instead, and only cleared after keepDays. So a mistake (or an older database) never wipes them.
         const stamp = new Date().toISOString().slice(0, 10);
         // Files (not videos: those stay on the server only), named by id; Files.md in the Markdown copy
-        // says which is which. Copied, never deleted, so a file deleted in the app stays in Drive.
+        // says which is which. A file deleted in the app stays in Drive for 30 days (the server keeps its
+        // bytes as long), then it is removed from Drive too. Only ids the database knows as deleted are
+        // removed: anything else in Drive's files/ is left alone.
         const ids = this.filesDir ? this.fileList() : [];
+        const removed = this.filesDir ? this.removedFileList() : [];
         const listFile = path.join(this.backupDir, 'drive-files.txt');
+        const removedFile = path.join(this.backupDir, 'drive-files-removed.txt');
         fs.writeFileSync(listFile, ids.map((id) => `${id}\n`).join(''));
+        fs.writeFileSync(removedFile, removed.map((id) => `${id}\n`).join(''));
         const steps = [
           ...(ids.length ? [['copy', this.filesDir, `${dest}/files`, '--files-from', listFile]] : []),
+          ...(removed.length ? [['delete', `${dest}/files`, '--files-from', removedFile]] : []),
           ['copy', path.join(this.backupDir, 'db'), `${dest}/db`, '--include', 'notes-*.sqlite'],
           ['sync', path.join(this.backupDir, 'markdown'), `${dest}/markdown`, '--backup-dir', `${dest}/markdown-removed/${stamp}`],
           ['copyto', path.join(this.backupDir, 'last-backup.json'), `${dest}/last-backup.json`],
@@ -229,7 +236,7 @@ export class Drive {
         for (const args of steps) {
           if (args[0] !== 'delete' && args[0] !== 'rmdirs' && !fs.existsSync(args[1])) continue;
           const r = await run([...args, '--contimeout', '30s', '--timeout', '2m', '--retries', '2'], { timeout: 10 * 60 * 1000 });
-          if (r.code === 3 && String(args[1]).endsWith('/markdown-removed')) continue;
+          if (r.code === 3 && /\/(markdown-removed|files)$/.test(String(args[1]))) continue; // folder not there yet
           if (r.code !== 0) throw new Error(`${names[args[0]]}: ${r.code === null ? 'took over 10 minutes, stopped' : lastLines(r.out)}`);
         }
         this.writeStatus({ lastUpload: new Date().toISOString(), lastError: null });

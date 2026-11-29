@@ -150,7 +150,7 @@ To also get reminders by **email**:
 
 Until you add your own domain in Resend, keep the "from" as `onboarding@resend.dev`; Resend then only delivers to the address you signed up with. The key is stored in `data/email.json` on your server (not in the database, so it is never part of the Drive backups) and is never sent back to the app.
 
-Then, in **Journal**, tap the bell (or the bell in a day's entry), set the time and repeat, and tick **Email me too**. Times use your server's `TZ` for notifications and emails, so keep it the same as your phone's time zone.
+Then, in **Journal**, tap the bell (or the bell in a day's entry), set the time and repeat, and tick **Email me too**. Each reminder keeps the time zone of the device it was set on, so notifications and emails come at that clock time even if the server's `TZ` is different.
 
 ## 6. Install on your devices
 
@@ -264,7 +264,7 @@ All optional.
 | `SETUP_WINDOW_MINUTES` | `60` | How long after start the welcome screen accepts a new password |
 | `APP_PORT` | `3000` | Port the proxy forwards to |
 | `APP_BIND` | `127.0.0.1` | Where port 3000 listens. Keep it; use `0.0.0.0` only for a proxy on another machine |
-| `TZ` | `UTC` | Time zone, e.g. `Asia/Dhaka` (backups and reminder times) |
+| `TZ` | `UTC` | Time zone, e.g. `Asia/Dhaka` (the nightly backup time; reminders use the time zone of the device that set them) |
 | `BACKUP_TIME` | `02:00` | Nightly backup time |
 | `BACKUP_KEEP_LOCAL` | `7` | Snapshots kept on the server |
 | `BACKUP_KEEP_DAYS` | `30` | Days of snapshots kept in Google Drive |

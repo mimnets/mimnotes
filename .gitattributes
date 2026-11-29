@@ -1,0 +1,8 @@
+# Text files are stored and checked out with LF line endings on every system (Windows too), so the
+# server, the Docker image and scripts never see CRLF. Git detects binary files by itself.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.sqlite binary

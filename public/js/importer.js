@@ -2,7 +2,7 @@
 import { parseFiles } from './import.js';
 import { render } from './app.js';
 import { sync } from './core.js';
-import { pathLabel } from './tree.js';
+import { foldersIn, pathLabel } from './tree.js';
 import { $, dayDate, el, fill, noteTitle, plural, toast } from './ui.js';
 
 const importState = { items: [], busy: false, lastInput: null };
@@ -78,10 +78,10 @@ function folderResolver() {
       key += `\u0000${name.toLowerCase()}`;
       if (cache.has(key)) { parent = cache.get(key); continue; }
       const here = (i) => (i.parent || '') === parent;
-      const found = sync.list('folder').find((f) => here(f) && same(f, name))
+      const found = foldersIn('notes').find((f) => here(f) && same(f, name))
         || sync.list('note').find((n) => here(n) && same(n, name));
       const type = sync.get(parent)?.type === 'note' ? 'note' : 'folder';
-      parent = found ? found.id : (await sync.save({ type, title: name, body: '', parent })).id;
+      parent = found ? found.id : (await sync.save({ type, title: name, body: '', parent, ...(type === 'folder' ? { meta: { space: 'notes' } } : {}) })).id;
       cache.set(key, parent);
     }
     return parent;

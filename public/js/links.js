@@ -5,7 +5,8 @@ import { cleanTag, suggestTags } from './tags.js';
 import { searchBox } from './app.js';
 import { state, sync } from './core.js';
 import { folderFilter, moveItem } from './folders.js';
-import { folderOptions, inFolder, liveFilter, pathOrNone } from './tree.js';
+import { folderOptions, inFolder, liveFilter, pathLabel, pathOrNone } from './tree.js';
+import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
 import { $, ago, confirmDialog, el, fill, icon, listHeader, matches, normalizeUrl, toast } from './ui.js';
 
 const linkPrev = { url: '', data: null, timer: null, token: 0, tried: new Set(), queue: [], running: 0 };
@@ -133,7 +134,7 @@ function tagBar() {
 
 export function renderLinks() {
   state.editor = null;
-  state.linkFolder = liveFilter(state.linkFolder);
+  state.linkFolder = liveFilter(state.linkFolder, 'links');
   if (state.linkTag && !tagCounts().some(([t]) => t === state.linkTag)) state.linkTag = '';
   linkPrev.tagEd = tagEditor([], () => ({
     url: normalizeUrl($('#linkUrl')?.value) || '',
@@ -162,7 +163,7 @@ export function renderLinks() {
       el('input', { id: 'linkTitle', type: 'text', placeholder: 'Title (filled in automatically)', maxlength: 300, 'aria-label': 'Title' }),
       el('input', { id: 'linkNote', type: 'text', placeholder: 'Note (optional)', maxlength: 1000, 'aria-label': 'Note' }),
       el('label', { class: 'folder-pick' }, icon('folder'), el('span', { class: 'sr-only', text: 'Folder' }),
-        el('select', { id: 'linkFolderPick', 'aria-label': 'Folder' }, folderOptions(addTo))),
+        el('select', { id: 'linkFolderPick', 'aria-label': 'Folder' }, folderOptions(addTo, { space: 'links' }))),
       linkPrev.tagEd.node,
     ),
     el('button', { class: 'btn primary', type: 'submit' }, icon('plus'), 'Add link'),
@@ -185,7 +186,7 @@ export function renderLinks() {
     el('div', { class: 'links-page' },
       listHeader('Links'),
       form,
-      el('div', { class: 'links-tools' }, chips, folderFilter(state.linkFolder, (v) => { state.linkFolder = v; renderLinks(); }), searchBox('links', 'Search links')),
+      el('div', { class: 'links-tools' }, chips, folderFilter(state.linkFolder, (v) => { state.linkFolder = v; renderLinks(); }, 'links'), searchBox('links', 'Search links'), el('div', { id: 'viewSlot' })),
       tagBar(),
       el('div', { id: 'linkItems', class: 'link-grid' }),
     ),
@@ -228,11 +229,29 @@ function schedulePreview(delay = 500) {
   }, delay);
 }
 
+const siteOf = (l) => l.meta?.site || (() => { try { return new URL(l.url).hostname.replace(/^www\./, ''); } catch { return l.url; } })();
+
+// Cards (grid), one line each (list) or a table; and the order (views.js).
+const LINK_VIEWS = {
+  views: [['grid', 'Cards', 'grid'], ['list', 'List', 'list'], ['table', 'Table', 'table']],
+  sorts: {
+    date: { label: 'Added', desc: 'newest first', asc: 'oldest first', first: 'desc', get: (l) => l.createdAt },
+    name: { label: 'Title', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (l) => l.title || l.url },
+    site: { label: 'Site', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: siteOf },
+    folder: { label: 'Folder', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (l) => pathLabel(l) },
+  },
+  view: 'grid',
+  sort: 'date',
+};
+
 export function renderLinkItems() {
   const box = $('#linkItems');
   if (!box) return;
+  const { view } = viewOf('links', LINK_VIEWS);
+  fill($('#viewSlot'), viewBar('links', LINK_VIEWS, renderLinkItems));
+  box.className = { grid: 'link-grid', list: 'link-rows', table: 'link-table' }[view];
   const q = state.query.links.trim().toLowerCase();
-  const links = sync
+  const links = sorted(sync
     .list('link')
     .filter((l) => {
       const yt = !!youtubeId(l.url);
@@ -241,14 +260,41 @@ export function renderLinkItems() {
       if (state.linkFolder !== 'all' && !inFolder(l, state.linkFolder)) return false;
       if (state.linkTag && !(l.meta?.tags || []).includes(state.linkTag)) return false;
       return matches(q, l.title, l.url, l.body, l.meta?.description, l.meta?.site, (l.meta?.tags || []).map((t) => `#${t}`).join(' '));
-    })
-    .sort((a, b) => b.createdAt - a.createdAt);
+    }), 'links', LINK_VIEWS);
 
   if (!links.length) {
     fill(box, el('p', { class: 'empty', text: q || state.linkFilter !== 'all' || state.linkTag || state.linkFolder !== 'all' ? 'No links match.' : 'No links yet. Paste one above.' }));
     return;
   }
-  fill(box, 
+  const buttons = (l) => [
+    el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Move link to a folder', title: 'Move to a folder', onclick: () => moveItem(l.id) }, icon('move')),
+    el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Edit link', title: 'Edit', onclick: () => editLink(l.id) }, icon('edit')),
+    el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete link', title: 'Delete', onclick: () => deleteLink(l.id) }, icon('trash')),
+  ];
+  const titleLink = (l) => el('a', { class: 'link-title', href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.title || l.url });
+  const tagsText = (l) => (l.meta?.tags || []).map((t) => `#${t}`).join(' ');
+  if (view === 'table') {
+    fill(box, dataTable('links', LINK_VIEWS, links, [
+      { key: 'name', label: 'Title', cls: 'col-name', cell: (l) => el('span', { class: 'cell-name' }, el('span', { class: 'link-badge small', 'aria-hidden': 'true', text: youtubeId(l.url) ? '▶' : siteOf(l).charAt(0).toUpperCase() }), titleLink(l)) },
+      { key: 'site', label: 'Site', cls: 'col-opt', cell: siteOf },
+      { key: null, label: 'Tags', cls: 'col-opt', cell: tagsText },
+      { key: 'folder', label: 'Folder', cls: 'col-opt', cell: (l) => pathLabel(l) || '—' },
+      { key: 'date', label: 'Added', cls: 'col-date', cell: (l) => shortDate(l.createdAt) },
+    ], renderLinkItems, { actions: (l) => el('span', { class: 'row-btns' }, buttons(l)) }));
+    backfillPreviews(links);
+    return;
+  }
+  if (view === 'list') {
+    fill(box, ...links.map((l) => el('div', { class: 'link-row' },
+      el('span', { class: 'link-badge', 'aria-hidden': 'true', text: youtubeId(l.url) ? '▶' : siteOf(l).charAt(0).toUpperCase() }),
+      el('div', { class: 'link-row-main' },
+        titleLink(l),
+        el('span', { class: 'muted small' }, [siteOf(l), ago(l.createdAt)].join(' · '), pathOrNone(l), tagsText(l) ? ` · ${tagsText(l)}` : '')),
+      el('div', { class: 'row-btns' }, buttons(l)))));
+    backfillPreviews(links);
+    return;
+  }
+  fill(box,
     ...links.map((l) => {
       const yt = youtubeId(l.url);
       const actions = el('div', { class: 'link-actions' },
@@ -369,7 +415,7 @@ function editLink(id) {
 async function deleteLink(id) {
   const l = sync.get(id);
   if (!l) return;
-  if (!(await confirmDialog('Delete link?', l.title || l.url))) return;
+  if (!(await confirmDialog('Delete link?', `${l.title || l.url} You can restore it from ⋯ → Trash for 30 days.`))) return;
   await sync.remove(id);
   renderLinkItems();
   toast('Link deleted');

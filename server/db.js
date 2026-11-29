@@ -1,6 +1,7 @@
 // SQLite storage for notes, journal entries and links (built-in node:sqlite, no dependencies).
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { validTz } from '../public/js/remind.js';
 
 // secret and vault items hold only encrypted text made in the browser; the server cannot read them.
 // folder items hold folders (and folders inside folders). note, link and folder items can sit in a folder
@@ -51,6 +52,9 @@ export function openDb(file) {
     -- Reminder emails already sent, one row per reminder and time it went off.
     CREATE TABLE IF NOT EXISTS reminder_sent (id TEXT NOT NULL, occurrence TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY (id, occurrence));
     INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', '0');
+    -- Trash: what a deleted item held (the item itself becomes an empty tombstone for syncing), kept
+    -- 30 days so it can be restored. data = JSON { title, body, url, day, meta, parent }.
+    CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, type TEXT NOT NULL, data TEXT NOT NULL, deleted_at INTEGER NOT NULL);
   `);
   // v2: link previews (title, description, image, site) stored as JSON.
   const cols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
@@ -104,9 +108,20 @@ function cleanMeta(m) {
 }
 
 // Folders: { order } = position among the folders next to it (set by dragging). No order = A–Z after the ordered ones.
+// { space } = the page the folder belongs to (notes, links, files, secrets); none = notes (made before spaces).
+const SPACES = new Set(['notes', 'links', 'files', 'secrets']);
 function cleanFolder(m) {
+  const out = {};
   const order = Number(m?.order);
-  return Number.isFinite(order) && Math.abs(order) < 1e12 ? JSON.stringify({ order }) : '';
+  if (m?.order !== undefined && m?.order !== null && Number.isFinite(order) && Math.abs(order) < 1e12) out.order = order;
+  if (SPACES.has(m?.space)) out.space = m.space;
+  return Object.keys(out).length ? JSON.stringify(out) : '';
+}
+
+// Notes: { order } = position among the notes next to it (set by dragging); none = A–Z after the ordered ones.
+function cleanNote(m) {
+  const order = Number(m?.order);
+  return m?.order !== undefined && m?.order !== null && Number.isFinite(order) && Math.abs(order) < 1e12 ? JSON.stringify({ order }) : '';
 }
 
 function cleanReminder(m) {
@@ -115,6 +130,7 @@ function cleanReminder(m) {
   out.repeat = REPEATS.has(m?.repeat) ? m.repeat : 'none';
   out.email = m?.email === true;
   out.done = m?.done === true;
+  if (validTz(m?.tz)) out.tz = m.tz; // the time zone day + time are in (see remind.js)
   return JSON.stringify(out);
 }
 
@@ -134,7 +150,7 @@ function validate(input) {
     body: str(input.body, 'body'),
     url: str(input.url, 'url'),
     day: typeof input.day === 'string' ? input.day : '',
-    meta: input.type === 'link' ? cleanMeta(input.meta) : input.type === 'reminder' ? cleanReminder(input.meta) : input.type === 'folder' ? cleanFolder(input.meta) : '',
+    meta: input.type === 'link' ? cleanMeta(input.meta) : input.type === 'reminder' ? cleanReminder(input.meta) : input.type === 'folder' ? cleanFolder(input.meta) : input.type === 'note' ? cleanNote(input.meta) : '',
     parent: NESTED.has(input.type) && typeof input.parent === 'string' ? input.parent : '',
   };
   if (item.parent && !ID_RE.test(item.parent)) throw new ValidationError('Bad folder');
@@ -167,6 +183,12 @@ class Store {
                           VALUES (:id, :type, :title, :body, :url, :day, :meta, :parent, :created_at, :updated_at, :version, 0, :seq)`),
       update: db.prepare(`UPDATE items SET type = :type, title = :title, body = :body, url = :url, day = :day, meta = :meta, parent = :parent,
                           updated_at = :updated_at, version = :version, deleted = 0, seq = :seq WHERE id = :id`),
+      trashPut: db.prepare('INSERT OR REPLACE INTO trash (id, type, data, deleted_at) VALUES (:id, :type, :data, :deleted_at)'),
+      trashGet: db.prepare('SELECT * FROM trash WHERE id = ?'),
+      trashList: db.prepare('SELECT t.* FROM trash t JOIN items i ON i.id = t.id AND i.deleted = 1 ORDER BY t.deleted_at DESC'),
+      trashDel: db.prepare('DELETE FROM trash WHERE id = ?'),
+      trashOld: db.prepare('SELECT id, type FROM trash WHERE deleted_at < ?'),
+      trashAll: db.prepare('SELECT id, type FROM trash'),
       tombstone: db.prepare(`UPDATE items SET title = '', body = '', url = '', meta = '', parent = '', deleted = 1,
                              updated_at = :updated_at, version = :version, seq = :seq WHERE id = :id`),
       changes: db.prepare('SELECT * FROM items WHERE seq > ? ORDER BY seq LIMIT ?'),
@@ -268,7 +290,12 @@ class Store {
       if (existing.deleted) return { item: toClient(existing) };
       if (existing.version !== Number(baseVersion)) return { conflict: toClient(existing) };
       const seq = this.q.nextSeq.get().seq;
-      this.q.tombstone.run({ id, updated_at: Date.now(), version: existing.version + 1, seq });
+      const now = Date.now();
+      if (existing.type !== 'vault') {
+        const { title, body, url, day, meta, parent } = existing;
+        this.q.trashPut.run({ id, type: existing.type, data: JSON.stringify({ title, body, url, day, meta, parent }), deleted_at: now });
+      }
+      this.q.tombstone.run({ id, updated_at: now, version: existing.version + 1, seq });
       return { item: toClient(this.q.get.get(id)), wrote: true };
     });
     if (out.wrote) {
@@ -276,6 +303,59 @@ class Store {
       this.changed();
     }
     return out;
+  }
+
+  // ---------- trash ----------
+
+  // Deleted items that can still be restored, newest first. Long text is cut (the list only needs a
+  // glimpse); secrets keep their (encrypted) body so the app can show their name.
+  trashList() {
+    return this.q.trashList.all().map((t) => {
+      const d = JSON.parse(t.data);
+      const body = t.type === 'secret' ? d.body : (d.body || '').slice(0, 300);
+      return { id: t.id, type: t.type, title: d.title, url: d.url, day: d.day, parent: d.parent, meta: parseMeta(d.meta), body, deletedAt: t.deleted_at };
+    });
+  }
+
+  trashItem(id) {
+    const t = this.q.trashGet.get(id);
+    return t ? { id: t.id, type: t.type, deletedAt: t.deleted_at } : null;
+  }
+
+  // Brings a deleted item back as it was (a new version, so every device gets it on its next sync).
+  restore(id) {
+    const out = this.transaction(() => {
+      const t = this.q.trashGet.get(id);
+      if (!t) return { item: null };
+      const cur = this.q.get.get(id);
+      this.q.trashDel.run(id);
+      if (!cur) return { item: null };
+      if (!cur.deleted) return { item: toClient(cur) }; // already back (e.g. edited on a device that missed the delete)
+      const d = JSON.parse(t.data);
+      const seq = this.q.nextSeq.get().seq;
+      this.q.update.run({ id, type: cur.type, title: d.title || '', body: d.body || '', url: d.url || '', day: d.day || '', meta: d.meta || '', parent: d.parent || '', updated_at: Date.now(), version: cur.version + 1, seq });
+      return { item: toClient(this.q.get.get(id)), wrote: true };
+    });
+    if (out.wrote) {
+      delete out.wrote;
+      this.changed();
+    }
+    return out;
+  }
+
+  // Removes items from the trash for good. Returns [{ id, type }] of what was removed (for file bytes).
+  dropTrash(id = null) {
+    return this.transaction(() => {
+      const rows = id ? [this.q.trashGet.get(id)].filter(Boolean) : this.q.trashAll.all();
+      for (const r of rows) this.q.trashDel.run(r.id);
+      return rows.map((r) => ({ id: r.id, type: r.type }));
+    });
+  }
+
+  pruneTrash(before) {
+    const rows = this.q.trashOld.all(before);
+    for (const r of rows) this.q.trashDel.run(r.id);
+    return rows.length;
   }
 
   changes(since, limit = 500) {
@@ -292,6 +372,11 @@ class Store {
 
   liveItems() {
     return this.q.live.all().map(toClient);
+  }
+
+  // Ids of items of `type` deleted before `before` (ms).
+  deletedIds(type, before) {
+    return this.db.prepare('SELECT id FROM items WHERE deleted = 1 AND type = ? AND updated_at < ?').all(type, before).map((r) => r.id);
   }
 
   counts() {

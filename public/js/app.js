@@ -12,6 +12,7 @@ import { resyncPush } from './notifications.js';
 import { restorePlayer } from './player.js';
 import { checkReminders } from './reminders.js';
 import { renderSecretItems, renderSecrets } from './secrets.js';
+import { separateFolders } from './spaces.js';
 import { resolveRoute, routeHash } from './tree.js';
 import { $, el, fill, icon, toast } from './ui.js';
 // Modules that only add event listeners (menu, import, layout).
@@ -19,6 +20,7 @@ import './menu.js';
 import './importer.js';
 import './layout.js';
 import './reorder.js';
+import './trash.js';
 
 function parseRoute() {
   const [, t = 'notes', part = null] = location.hash.replace(/^#/, '').split('/');
@@ -132,6 +134,7 @@ sync.addEventListener('notice', (e) => toast(e.detail.message));
 
 sync.addEventListener('change', (e) => {
   updateSyncBadge();
+  separateFolders();
   if (state.route.id && e.detail.ids.includes(state.route.id)) fixAddress();
   if (!e.detail.remote) return;
   const ed = state.editor;
@@ -192,6 +195,7 @@ if ('serviceWorker' in navigator) {
     return showLogin();
   }
   showApp();
+  separateFolders();
   sync.sync();
   checkReminders();
   resyncPush();

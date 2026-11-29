@@ -1,14 +1,15 @@
 // Note and journal editor, full window mode, deleting notes.
 import { renderMarkdown } from './render.js';
+import { fileMarkdown, openFileFrom, pickFile, uploadIntoNote } from './attach.js';
 import { go, render } from './app.js';
 import { state, sync } from './core.js';
 import { moveItem, newNoteHere } from './folders.js';
 import { openDay, renderJournalList } from './journal.js';
 import { applyLayout, showBangla, switchBangla } from './layout.js';
-import { newNote, renderNotesList } from './notes.js';
+import { newNote, renderNotesList, showFolderTree } from './notes.js';
 import { openReminder } from './reminders.js';
 import { ancestors, byTitle, parentId, routeHash, setOpen } from './tree.js';
-import { $, ago, confirmDialog, el, fill, icon, longDay, normalizeUrl, noteTitle, plural, snippet, toast } from './ui.js';
+import { $, actionSheet, ago, confirmDialog, el, fill, icon, longDay, normalizeUrl, noteTitle, plural, snippet, toast } from './ui.js';
 
 export function renderDetail() {
   const { tab, id } = state.route;
@@ -61,6 +62,9 @@ export function renderDetail() {
     'aria-label': 'Note text',
     oninput: queueSave,
     onkeydown: editorKeys,
+    onpaste: onPasteFiles,
+    ondragover: (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); },
+    ondrop: onDropFiles,
   });
   const preview = el('div', { class: 'preview md', id: 'preview' });
   preview.addEventListener('click', onPreviewClick);
@@ -68,6 +72,7 @@ export function renderDetail() {
   const status = el('span', { class: 'save-status muted small', id: 'saveStatus', text: fresh ? '' : `Edited ${ago(item.updatedAt)}` });
 
   const tool = (name, label, fn) => el('button', { class: 'icon-btn', type: 'button', title: label, 'aria-label': label, onclick: fn }, icon(name));
+  const wide = (node) => { node.classList.add('wide-only'); return node; };
   const modeBtn = el('button', { class: 'btn small mode-btn', type: 'button', id: 'modeBtn', onclick: toggleMode });
 
   fill(detail, 
@@ -80,14 +85,17 @@ export function renderDetail() {
           tool('heading', 'Heading', () => insertAtLineStart('## ')),
           tool('task', 'To-do item', () => insertAtLineStart('- [ ] ')),
           tool('link', 'Insert link', insertLink),
+          tool('attach', 'Add a file (picture, audio, PDF…)', attachFile),
         ),
-        isJournal ? tool('bell', 'Add a reminder for this day', () => openReminder(null, item.day)) : null,
-        isJournal ? null : tool('subnote', 'Add a sub-note', () => { flushEditor(); newNote('', id); }),
-        isJournal ? null : tool('move', 'Move to a folder', () => { flushEditor(); moveItem(id); }),
+        // When the note area is narrow (phone, or a wide list), the buttons marked wide-only move into ⋯.
+        isJournal ? wide(tool('bell', 'Add a reminder for this day', () => openReminder(null, item.day))) : null,
+        isJournal ? null : wide(tool('subnote', 'Add a sub-note', () => { flushEditor(); newNote('', id); })),
+        isJournal ? null : wide(tool('move', 'Move to a folder', () => { flushEditor(); moveItem(id); })),
         modeBtn,
-        el('button', { class: 'icon-btn list-btn', type: 'button', id: 'listBtn', onclick: toggleList }),
-        el('button', { class: 'icon-btn', type: 'button', id: 'fullBtn', onclick: toggleFullWindow }),
-        tool('trash', 'Delete', () => deleteItem(id)),
+        el('button', { class: 'icon-btn list-btn wide-only', type: 'button', id: 'listBtn', onclick: toggleList }),
+        el('button', { class: 'icon-btn wide-only', type: 'button', id: 'fullBtn', onclick: toggleFullWindow }),
+        wide(tool('trash', 'Delete', () => deleteItem(id))),
+        el('button', { class: 'icon-btn more-btn', type: 'button', title: 'More', 'aria-label': 'More actions', onclick: () => editorMenu(id, isJournal, item.day) }, icon('menu')),
       ),
       el('div', { class: 'editor-body' },
         isJournal ? null : el('div', { class: 'crumbs', id: 'crumbs' }),
@@ -143,11 +151,31 @@ export function setMode(mode) {
   const wrap = $('.editor');
   wrap.dataset.mode = mode;
   const btn = $('#modeBtn');
-  fill(btn, icon(mode === 'read' ? 'edit' : 'eye'), mode === 'read' ? 'Edit' : 'Done');
+  fill(btn, icon(mode === 'read' ? 'edit' : 'eye'), el('span', { class: 'mode-label', text: mode === 'read' ? 'Edit' : 'Done' }));
+  btn.setAttribute('aria-label', mode === 'read' ? 'Edit' : 'Done editing');
   if (mode === 'read') {
     const text = $('#bodyInput').value;
     renderMarkdown(text || '*Nothing written yet.*', $('#preview'));
   }
+}
+
+// The ⋯ menu of the editor bar on narrow screens: the actions that don't fit there.
+async function editorMenu(id, isJournal, day) {
+  const listHidden = localStorage.getItem('mimnotes.listHidden') === '1';
+  const act = await actionSheet(isJournal ? 'This day' : noteTitle(sync.get(id) || {}), '', [
+    isJournal ? { value: 'reminder', label: 'Add a reminder for this day', icon: 'bell' } : null,
+    isJournal ? null : { value: 'subnote', label: 'Add a sub-note', icon: 'subnote' },
+    isJournal ? null : { value: 'move', label: 'Move to a folder…', icon: 'move' },
+    window.innerWidth > 700 ? { value: 'list', label: listHidden ? 'Show the list' : 'Hide the list', icon: 'sidebar' } : null,
+    { value: 'full', label: state.fullWindow ? 'Exit full window' : 'Full window', icon: state.fullWindow ? 'collapse' : 'expand' },
+    { value: 'delete', label: 'Delete', icon: 'trash', danger: true },
+  ].filter(Boolean));
+  if (act === 'reminder') openReminder(null, day);
+  else if (act === 'subnote') { flushEditor(); newNote('', id); }
+  else if (act === 'move') { flushEditor(); moveItem(id); }
+  else if (act === 'list') toggleList();
+  else if (act === 'full') toggleFullWindow();
+  else if (act === 'delete') deleteItem(id);
 }
 
 function toggleMode() {
@@ -208,7 +236,7 @@ export function renderEditorExtras() {
           i ? el('span', { class: 'crumb-sep', text: '/' }) : null,
           a.type === 'note'
             ? el('a', { class: 'crumb', href: routeHash('notes', a.id), text: noteTitle(a) })
-            : el('button', { class: 'crumb', type: 'button', text: noteTitle(a), onclick: () => { for (const x of [...ancestors(a), a]) setOpen(x.id, true); state.notesView = 'tree'; renderNotesList(); } }),
+            : el('button', { class: 'crumb', type: 'button', text: noteTitle(a), onclick: () => { for (const x of [...ancestors(a), a]) setOpen(x.id, true); showFolderTree(); renderNotesList(); } }),
         ]).filter(Boolean)
       : [el('span', { class: 'crumb muted', text: 'Not in a folder' })]),
     el('button', { class: 'crumb move', type: 'button', text: 'Move', onclick: () => { flushEditor(); moveItem(ed.id); } }),
@@ -252,6 +280,65 @@ function insertLink() {
   insertText(`[${label}](https://)`, label.length + 3, label.length + 11);
 }
 
+// ---------- files in the note (attach.js) ----------
+
+// Puts text on lines of its own at the cursor.
+function insertBlock(text) {
+  const ta = $('#bodyInput');
+  if (!ta) return;
+  const before = ta.value.slice(0, ta.selectionStart);
+  const after = ta.value.slice(ta.selectionEnd);
+  const lead = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+  const tail = after.startsWith('\n') ? '' : '\n';
+  insertText(`${lead}${text}${tail}`);
+}
+
+// Swaps an upload placeholder for the file (or removes it), in the open editor or in the saved note.
+async function replaceInNote(id, token, text) {
+  const ta = $('#bodyInput');
+  if (state.editor?.id === id && ta) {
+    const i = ta.value.indexOf(token);
+    if (i < 0) return;
+    const end = !text && ta.value.startsWith('\n\n', i + token.length) ? i + token.length + 2 : i + token.length;
+    ta.setRangeText(text, i, end, 'preserve');
+    queueSave();
+    if (state.editor.mode === 'read') setMode('read');
+    return;
+  }
+  const item = sync.get(id);
+  if (!item?.body?.includes(token)) return;
+  await sync.save({ id, type: item.type, body: item.body.replace(text ? token : `${token}\n\n`, text).replace(token, text) });
+}
+
+async function attachFile() {
+  const ta = $('#bodyInput');
+  const id = state.editor?.id;
+  if (!ta || !id) return;
+  const [from, to] = [ta.selectionStart, ta.selectionEnd];
+  const r = await pickFile();
+  if (!r || state.editor?.id !== id) return;
+  ta.focus();
+  ta.setSelectionRange(from, to);
+  if (r.pick) insertBlock(fileMarkdown(r.pick));
+  else uploadIntoNote(r.upload, id, insertBlock, replaceInNote);
+}
+
+// Pasting a picture (a screenshot) or dropping files into the text uploads them. Copied text that
+// also carries a picture (Word, web pages) is pasted as text.
+function onPasteFiles(e) {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length || e.clipboardData.getData('text/plain').trim()) return;
+  e.preventDefault();
+  uploadIntoNote(files, state.editor.id, insertBlock, replaceInNote);
+}
+
+function onDropFiles(e) {
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  uploadIntoNote(files, state.editor.id, insertBlock, replaceInNote);
+}
+
 function editorKeys(e) {
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault();
@@ -280,6 +367,7 @@ function editorKeys(e) {
 }
 
 function onPreviewClick(e) {
+  if (openFileFrom(e.target, $('#preview'))) return e.preventDefault();
   const a = e.target.closest('a.wikilink');
   if (!a) return;
   e.preventDefault();
@@ -303,7 +391,7 @@ export async function deleteItem(id) {
   const kids = item.type === 'note' ? sync.list('note').filter((n) => parentId(n) === id) : [];
   const up = item.type === 'note' ? parentId(item) : '';
   const kidsText = kids.length ? ` Its ${plural(kids.length, 'sub-note')} will move up to ${up ? `"${noteTitle(sync.get(up))}"` : 'the top level'}.` : '';
-  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices.${kidsText} Older copies stay in your Google Drive backups.`))) return;
+  if (!(await confirmDialog('Delete this?', `${name} will be deleted on all your devices.${kidsText} You can restore it from ⋯ → Trash for 30 days.`))) return;
   for (const k of kids) await sync.save({ id: k.id, type: 'note', parent: up });
   if (ed?.id === id) {
     clearTimeout(ed.saveTimer);

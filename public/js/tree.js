@@ -2,12 +2,14 @@
 import { sync, vault } from './core.js';
 import { $, el, icon, noteTitle } from './ui.js';
 
-// One folder tree holds notes, links and secrets. Folders can hold folders, and a note can hold sub-notes.
-// A secret's folder is kept inside its encrypted data. Items whose folder is gone (deleted on another device)
+// Each page has its own folders: a folder belongs to one space (meta.space: notes, links, files or
+// secrets; none = notes, from before spaces) and only holds that space's items and folders. Folders can
+// hold folders, and a note can hold sub-notes. A secret's folder is kept inside its encrypted data.
+// An item in a folder of another space (an old app version put it there) is shown at the top level. Items whose folder is gone (deleted on another device)
 // or that point at each other in a loop are shown at the top level.
 export const byTitle = (a, b) => noteTitle(a).localeCompare(noteTitle(b), undefined, { numeric: true, sensitivity: 'base' });
 
-// Folders: the order set by dragging first, then the ones without an order A–Z.
+// Folders and notes: the order set by dragging first, then the ones without an order A–Z.
 export const folderOrder = (f) => (Number.isFinite(f.meta?.order) ? f.meta.order : null);
 export function byPosition(a, b) {
   const oa = folderOrder(a);
@@ -17,13 +19,19 @@ export function byPosition(a, b) {
   return byTitle(a, b);
 }
 
-function rawParent(item) {
+export const SPACES = ['notes', 'links', 'files', 'secrets'];
+const TYPE_SPACE = { note: 'notes', link: 'links', file: 'files', secret: 'secrets' };
+export const folderSpace = (f) => (SPACES.includes(f?.meta?.space) ? f.meta.space : 'notes');
+export const spaceOf = (item) => (item.type === 'folder' ? folderSpace(item) : TYPE_SPACE[item.type] || '');
+export const foldersIn = (space) => sync.list('folder').filter((f) => folderSpace(f) === space);
+
+export function rawParent(item) {
   if (item.type === 'secret') return vault.plain.get(item.id)?.data?.folder || '';
   return item.parent || '';
 }
 
-// Only folders hold folders, links and secrets; notes hold folders' notes and sub-notes.
-const validParent = (child, p) => !!p && (p.type === 'folder' || (p.type === 'note' && child.type === 'note'));
+// Folders hold the items and folders of their own space; notes hold sub-notes.
+const validParent = (child, p) => !!p && ((p.type === 'folder' && folderSpace(p) === spaceOf(child)) || (p.type === 'note' && child.type === 'note'));
 
 // The folders (and parent notes) above an item, outermost first. [] means top level.
 export function ancestors(item) {
@@ -48,18 +56,19 @@ export const pathLabel = (item) => ancestors(item).map(noteTitle).join(' / ');
 // fid '' = not in a folder; otherwise the folder or any folder inside it.
 export const inFolder = (item, fid) => (fid === '' ? parentId(item) === '' : ancestors(item).some((a) => a.id === fid));
 
-export function buildTree() {
+// The folder tree of one space, with the number of that space's items in each folder.
+export function buildTree(space = 'notes') {
   const kids = new Map();
   const empty = () => ({ folders: [], notes: [], links: 0, secrets: 0, files: 0 });
   const slot = (id) => kids.get(id) || kids.set(id, empty()).get(id);
-  for (const f of sync.list('folder')) slot(parentId(f)).folders.push(f);
-  for (const n of sync.list('note')) slot(parentId(n)).notes.push(n);
-  for (const l of sync.list('link')) slot(parentId(l)).links++;
-  for (const x of sync.list('file')) slot(parentId(x)).files++;
-  if (vault.key) for (const s of sync.list('secret')) if (vault.plain.get(s.id)?.data) slot(parentId(s)).secrets++;
+  for (const f of foldersIn(space)) slot(parentId(f)).folders.push(f);
+  if (space === 'notes') for (const n of sync.list('note')) slot(parentId(n)).notes.push(n);
+  if (space === 'links') for (const l of sync.list('link')) slot(parentId(l)).links++;
+  if (space === 'files') for (const x of sync.list('file')) slot(parentId(x)).files++;
+  if (space === 'secrets' && vault.key) for (const s of sync.list('secret')) if (vault.plain.get(s.id)?.data) slot(parentId(s)).secrets++;
   for (const k of kids.values()) {
     k.folders.sort(byPosition);
-    k.notes.sort(byTitle);
+    k.notes.sort(byPosition); // notes can be put in order by hand too
   }
   const get = (id) => kids.get(id) || empty();
   const count = (id) => {
@@ -81,8 +90,8 @@ export function setOpen(id, on) {
 }
 
 // <option>s for a folder picker, indented to show the tree.
-export function folderOptions(selected, { all = false } = {}) {
-  const tree = buildTree();
+export function folderOptions(selected, { all = false, space = 'notes' } = {}) {
+  const tree = buildTree(space);
   const opts = [];
   if (all) opts.push(el('option', { value: 'all', text: 'All folders', selected: selected === 'all' }));
   opts.push(el('option', { value: '', text: all ? 'Not in a folder' : 'No folder', selected: selected === '' }));
@@ -96,8 +105,8 @@ export function folderOptions(selected, { all = false } = {}) {
   return opts;
 }
 
-// A folder filter that points at a deleted folder goes back to "All".
-export const liveFilter = (v) => (v === 'all' || v === '' || sync.get(v)?.type === 'folder' ? v : 'all');
+// A folder filter that points at a deleted folder (or one of another space) goes back to "All".
+export const liveFilter = (v, space) => (v === 'all' || v === '' || (sync.get(v)?.type === 'folder' && folderSpace(sync.get(v)) === space) ? v : 'all');
 
 $('#moveFilter').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;

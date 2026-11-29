@@ -4,7 +4,10 @@ import { enableQuickUnlock, forgetQuickUnlock, prfSupport, quickKind, quickUnloc
 import { searchBox } from './app.js';
 import { state, sync, vault } from './core.js';
 import { folderFilter, moveItem } from './folders.js';
-import { folderOptions, inFolder, liveFilter, pathOrNone } from './tree.js';
+import { separateFolders } from './spaces.js';
+import { forgetNames, nameOf, namesPending, openNames, sealName } from './sealed.js';
+import { folderOptions, inFolder, liveFilter, pathLabel, pathOrNone } from './tree.js';
+import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
 import { $, confirmDialog, copyValue, el, fill, formError, icon, listHeader, matches, toast } from './ui.js';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
@@ -21,6 +24,7 @@ export function lockVault(rerender = true) {
   clearTimeout(vault.lockTimer);
   vault.key = null;
   vault.plain.clear();
+  forgetNames();
   vault.revealed.clear();
   vault.editing = null;
   vault.changing = false;
@@ -122,9 +126,15 @@ export function renderSecrets() {
     return;
   }
 
+  // Folder names are encrypted: open them before drawing the folder pickers.
+  if (namesPending()) {
+    openNames().then(() => { if (state.route.tab === 'secrets' && vault.key) renderSecrets(); });
+    fill(detail, el('div', { class: 'secrets-page' }));
+    return;
+  }
   const editing = vault.editing ? vault.plain.get(vault.editing)?.data : null;
-  vault.folder = liveFilter(vault.folder);
-  const secretFolder = editing ? (sync.get(editing.folder)?.type === 'folder' ? editing.folder : '') : vault.folder === 'all' ? '' : vault.folder;
+  vault.folder = liveFilter(vault.folder, 'secrets');
+  const secretFolder = editing ? (liveFilter(editing.folder || '', 'secrets') === 'all' ? '' : editing.folder || '') : vault.folder === 'all' ? '' : vault.folder;
   const form = el('form', { class: 'secret-form', id: 'secretForm', onsubmit: saveSecret },
     el('input', { id: 'secretName', type: 'text', placeholder: 'Name, e.g. OPENAI_API_KEY', maxlength: 200, required: true, autocomplete: 'off', spellcheck: false, 'aria-label': 'Name', value: editing?.name || '' }),
     el('select', { id: 'secretKind', 'aria-label': 'Type' },
@@ -133,7 +143,7 @@ export function renderSecrets() {
     ),
     el('textarea', { id: 'secretValue', placeholder: 'Value', required: true, spellcheck: false, autocomplete: 'off', 'aria-label': 'Value', value: editing?.value || '' }),
     el('input', { class: 'note-input', id: 'secretNote', type: 'text', placeholder: 'Note (optional), e.g. where it is used', maxlength: 1000, 'aria-label': 'Note', value: editing?.note || '' }),
-    el('label', { class: 'folder-pick note-input' }, icon('folder'), el('select', { id: 'secretFolder', 'aria-label': 'Folder' }, folderOptions(secretFolder))),
+    el('label', { class: 'folder-pick note-input' }, icon('folder'), el('select', { id: 'secretFolder', 'aria-label': 'Folder' }, folderOptions(secretFolder, { space: 'secrets' }))),
     el('div', { class: 'row' },
       el('button', { class: 'btn primary', type: 'submit' }, icon(editing ? 'edit' : 'plus'), editing ? 'Save changes' : 'Add'),
       editing ? el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => { vault.editing = null; renderSecrets(); } }) : null,
@@ -178,7 +188,7 @@ export function renderSecrets() {
       quickNotice(),
       el('p', { class: 'muted small', text: 'Encrypted on this device with your vault passphrase. The server and backups only store scrambled data.' }),
       form,
-      el('div', { class: 'links-tools' }, chips, folderFilter(vault.folder, (v) => { vault.folder = v; renderSecrets(); }), searchBox('secrets', 'Search by name or note')),
+      el('div', { class: 'links-tools' }, chips, folderFilter(vault.folder, (v) => { vault.folder = v; renderSecrets(); }, 'secrets'), searchBox('secrets', 'Search by name or note'), el('div', { id: 'viewSlot' })),
       el('div', { id: 'secretItems', class: 'secret-list' }),
     ),
   );
@@ -198,31 +208,73 @@ async function decryptAll() {
     }
   }
   for (const id of vault.plain.keys()) if (!sync.get(id)) vault.plain.delete(id);
+  await openNames(); // folders that arrived from another device
+  separateFolders(); // secrets in a shared folder can only be moved while unlocked
   return items;
 }
+
+// One card per row (list), cards side by side (grid) or a table; and the order (views.js).
+const SECRET_VIEWS = {
+  views: [['list', 'List', 'list'], ['grid', 'Grid', 'grid'], ['table', 'Table', 'table']],
+  sorts: {
+    name: { label: 'Name', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (r) => r.p.data?.name || '' },
+    date: { label: 'Changed', desc: 'newest first', asc: 'oldest first', first: 'desc', get: (r) => r.it.updatedAt },
+    kind: { label: 'Type', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (r) => (r.p.data?.kind === 'variable' ? 'Variable' : 'Secret') },
+    folder: { label: 'Folder', asc: 'A–Z', desc: 'Z–A', first: 'asc', get: (r) => pathLabel(r.it) },
+  },
+  view: 'list',
+  sort: 'name',
+};
 
 export async function renderSecretItems() {
   const box = $('#secretItems');
   if (!box || !vault.key) return;
+  const { view } = viewOf('secrets', SECRET_VIEWS);
+  fill($('#viewSlot'), viewBar('secrets', SECRET_VIEWS, renderSecretItems));
+  box.className = { list: 'secret-list', grid: 'secret-grid', table: 'secret-table' }[view];
   const token = ++vault.renderToken;
   const items = await decryptAll();
   if (token !== vault.renderToken || !vault.key) return;
   const q = (state.query.secrets || '').trim().toLowerCase();
-  const rows = items
+  const rows = sorted(items
     .map((it) => ({ it, p: vault.plain.get(it.id) }))
     .filter(({ p }) => {
       if (p.error) return vault.filter === 'all' && vault.folder === 'all' && !q;
       if (vault.filter !== 'all' && (p.data.kind === 'variable' ? 'variable' : 'secret') !== vault.filter) return false;
       if (vault.folder !== 'all' && !inFolder(it, vault.folder)) return false;
       return matches(q, p.data.name, p.data.note);
-    })
-    .sort((a, b) => (a.p.data?.name || '').localeCompare(b.p.data?.name || ''));
+    }), 'secrets', SECRET_VIEWS);
 
   if (!rows.length) {
     fill(box, el('p', { class: 'empty', text: q || vault.filter !== 'all' ? 'Nothing matches.' : 'No secrets yet. Add one above.' }));
     return;
   }
-  fill(box, 
+  const reveal = (id, shown) => { shown ? vault.revealed.delete(id) : vault.revealed.add(id); renderSecretItems(); };
+  if (view === 'table') {
+    const ok = rows.filter(({ p }) => !p.error);
+    return fill(box, dataTable('secrets', SECRET_VIEWS, ok, [
+      { key: 'name', label: 'Name', cls: 'col-name', cell: ({ p }) => el('span', { class: 'secret-name' }, p.data.name) },
+      { key: 'kind', label: 'Type', cls: 'col-opt', cell: ({ p }) => el('span', { class: `badge${p.data.kind !== 'variable' ? ' secret' : ''}`, text: p.data.kind !== 'variable' ? 'Secret' : 'Variable' }) },
+      { key: null, label: 'Value', cls: 'col-value', cell: ({ it, p }) => {
+        const shown = p.data.kind === 'variable' || vault.revealed.has(it.id);
+        return el('span', { class: `secret-value inline${shown ? '' : ' masked'}`, text: shown ? p.data.value : '••••••••' });
+      } },
+      { key: 'folder', label: 'Folder', cls: 'col-opt', cell: ({ it }) => pathLabel(it) || '—' },
+      { key: null, label: 'Note', cls: 'col-opt col-note', cell: ({ p }) => p.data.note || '' },
+      { key: 'date', label: 'Changed', cls: 'col-date', cell: ({ it }) => shortDate(it.updatedAt) },
+    ], renderSecretItems, {
+      actions: ({ it, p }) => {
+        const d = p.data;
+        const shown = d.kind === 'variable' || vault.revealed.has(it.id);
+        return el('span', { class: 'row-btns' },
+          d.kind !== 'variable' ? el('button', { class: 'icon-btn', type: 'button', title: shown ? 'Hide' : 'Show', 'aria-label': `${shown ? 'Hide' : 'Show'} ${d.name}`, onclick: () => reveal(it.id, shown) }, icon('eye')) : null,
+          el('button', { class: 'icon-btn', type: 'button', title: 'Copy value', 'aria-label': `Copy ${d.name}`, onclick: () => copyValue(d.value) }, icon('copy')),
+          el('button', { class: 'icon-btn', type: 'button', title: 'Edit', 'aria-label': `Edit ${d.name}`, onclick: () => { vault.editing = it.id; renderSecrets(); } }, icon('edit')),
+          el('button', { class: 'icon-btn', type: 'button', title: 'Delete', 'aria-label': `Delete ${d.name}`, onclick: () => deleteSecret(it.id, d.name) }, icon('trash')));
+      },
+    }));
+  }
+  fill(box,
     ...rows.map(({ it, p }) => {
       if (p.error) {
         return el('div', { class: 'secret-row' },
@@ -236,7 +288,7 @@ export async function renderSecretItems() {
       return el('div', { class: 'secret-row' },
         el('span', { class: 'secret-name' }, d.name, el('span', { class: `badge${isSecret ? ' secret' : ''}`, text: isSecret ? 'Secret' : 'Variable' }), pathOrNone(it)),
         el('div', { class: 'secret-actions' },
-          isSecret ? el('button', { class: 'btn', type: 'button', text: shown ? 'Hide' : 'Show', onclick: () => { shown ? vault.revealed.delete(it.id) : vault.revealed.add(it.id); renderSecretItems(); } }) : null,
+          isSecret ? el('button', { class: 'btn', type: 'button', text: shown ? 'Hide' : 'Show', onclick: () => reveal(it.id, shown) }) : null,
           el('button', { class: 'icon-btn', type: 'button', title: 'Copy value', 'aria-label': `Copy ${d.name}`, onclick: () => copyValue(d.value) }, icon('copy')),
           el('button', { class: 'icon-btn', type: 'button', title: 'Move to a folder', 'aria-label': `Move ${d.name} to a folder`, onclick: () => moveItem(it.id) }, icon('move')),
           el('button', { class: 'icon-btn', type: 'button', title: 'Edit', 'aria-label': `Edit ${d.name}`, onclick: () => { vault.editing = it.id; renderSecrets(); } }, icon('edit')),
@@ -385,7 +437,7 @@ async function saveSecret(e) {
 }
 
 async function deleteSecret(id, name) {
-  if (!(await confirmDialog('Delete this?', `"${name}" will be deleted on all your devices.`))) return;
+  if (!(await confirmDialog('Delete this?', `"${name}" will be deleted on all your devices. You can restore it from ⋯ → Trash for 30 days.`))) return;
   await sync.remove(id);
   vault.plain.delete(id);
   if (vault.editing === id) vault.editing = null;
@@ -407,13 +459,22 @@ async function changePassphrase(e) {
   const btn = form.querySelector('button[type="submit"]');
   btn.disabled = true;
   btn.textContent = 'Encrypting…';
+  await openNames();
+  const folders = sync.list('folder').filter((f) => f.meta?.space === 'secrets');
+  if (folders.some((f) => nameOf(f) === null)) {
+    btn.disabled = false;
+    btn.textContent = 'Change passphrase';
+    return formError(form, 'Some folder names cannot be opened with the current passphrase, so the passphrase was not changed.');
+  }
   const { key, body } = await createVault(p1);
   for (const it of items) {
     await sync.save({ id: it.id, type: 'secret', body: await encrypt(key, vault.plain.get(it.id).data) });
   }
+  for (const f of folders) await sync.save({ id: f.id, type: 'folder', title: await sealName(nameOf(f) || 'Folder', key) });
   await sync.save({ id: VAULT_ID, type: 'vault', body });
   vault.key = key;
   vault.plain.clear();
+  forgetNames();
   vault.changing = false;
   const hadQuick = vault.quick;
   if (hadQuick) {

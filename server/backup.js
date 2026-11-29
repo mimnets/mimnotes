@@ -66,8 +66,13 @@ function writeMarkdown(store, dir) {
   const usedDays = new Set();
   const links = [];
   const items = store.liveItems();
-  const byId = new Map(items.filter((i) => i.type === 'note' || i.type === 'folder').map((i) => [i.id, i]));
+  // Notes/ holds the Notes page's folders only; Links.md and Files.md use those pages' own folders.
+  const notesFolder = (i) => i.type === 'folder' && (!i.meta?.space || i.meta.space === 'notes');
+  const byId = new Map(items.filter((i) => i.type === 'note' || notesFolder(i)).map((i) => [i.id, i]));
   const pathOf = makePathOf(byId);
+  const folderById = new Map(items.filter((i) => i.type === 'folder').map((i) => [i.id, i]));
+  const folderPath = makePathOf(folderById);
+  const labelOf = (f) => (f && f.type === 'folder' ? [...folderPath(f), f].map((p) => p.title || 'Untitled').join(' / ') : '');
   const dirName = new Map(); // folder or note id -> directory holding its contents
   const take = (d, base) => {
     if (!usedIn.has(d)) usedIn.set(d, new Set());
@@ -109,8 +114,7 @@ function writeMarkdown(store, dir) {
   };
   const groups = new Map();
   for (const l of links.sort((a, b) => b.createdAt - a.createdAt)) {
-    const f = byId.get(l.parent);
-    const label = f && f.type === 'folder' ? [...pathOf(f), f].map((p) => p.title || 'Untitled').join(' / ') : '';
+    const label = labelOf(folderById.get(l.parent));
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push(line(l));
   }
@@ -128,8 +132,7 @@ function writeMarkdown(store, dir) {
   const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   const fileGroups = new Map();
   for (const f of fileItems.sort((a, b) => a.title.localeCompare(b.title))) {
-    const folder = byId.get(f.parent);
-    const label = folder && folder.type === 'folder' ? [...pathOf(folder), folder].map((p) => p.title || 'Untitled').join(' / ') : '';
+    const label = labelOf(folderById.get(f.parent));
     if (!fileGroups.has(label)) fileGroups.set(label, []);
     const where = f.meta?.kind === 'video' ? 'server only' : `files/${f.id}`;
     fileGroups.get(label).push(`- ${f.title.replace(/[[\]]/g, '')} · ${size(f.meta?.size || 0)} · ${localDay(new Date(f.createdAt))} · ${where}`);

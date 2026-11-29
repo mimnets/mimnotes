@@ -1,11 +1,12 @@
 // Folder and sub-note actions: current folder, new, rename, move, delete, item menus.
 import { encrypt } from './vault.js';
+import { sealName } from './sealed.js';
 import { go, render } from './app.js';
 import { state, sync, vault } from './core.js';
 import { deleteItem, renderEditorExtras, setMode } from './editor.js';
-import { newNote } from './notes.js';
-import { bottomOrder, canMove, moveFolderBy, sortLevel } from './reorder.js';
-import { ancestors, buildTree, byTitle, folderOptions, folderOrder, parentId, pathLabel, setOpen } from './tree.js';
+import { newNote, showFolderTree } from './notes.js';
+import { bottomOrder, canMove, isOrdered, moveFolderBy, sortLevel } from './reorder.js';
+import { ancestors, buildTree, byTitle, folderOptions, folderOrder, folderSpace, foldersIn, parentId, pathLabel, setOpen, spaceOf } from './tree.js';
 import { $, actionSheet, askName, confirmDialog, el, fill, icon, matches, noteTitle, plural, toast, withStyle } from './ui.js';
 
 export function setCurrentFolder(id) {
@@ -13,16 +14,17 @@ export function setCurrentFolder(id) {
   localStorage.setItem('mimnotes.folder', state.currentFolder);
 }
 
-export const currentFolder = () => (sync.get(state.currentFolder)?.type === 'folder' ? state.currentFolder : '');
+const isNotesFolder = (id) => sync.get(id)?.type === 'folder' && folderSpace(sync.get(id)) === 'notes';
+export const currentFolder = () => (isNotesFolder(state.currentFolder) ? state.currentFolder : '');
 
 // Nearest folder above an item (a sub-note's folder is its parent note's folder).
 export const folderOf = (item) => [...ancestors(item)].reverse().find((a) => a.type === 'folder')?.id || '';
 
 // With no folder selected, new notes go to "Inbox" (made the first time it is needed).
 async function defaultFolder() {
-  const inbox = sync.list('folder').find((f) => !parentId(f) && noteTitle(f).toLowerCase() === 'inbox');
+  const inbox = foldersIn('notes').find((f) => !parentId(f) && noteTitle(f).toLowerCase() === 'inbox');
   if (inbox) return inbox.id;
-  return (await sync.save({ type: 'folder', title: 'Inbox', parent: '' })).id;
+  return (await sync.save({ type: 'folder', title: 'Inbox', parent: '', meta: { space: 'notes' } })).id;
 }
 
 // "New": a note in the current folder, with that folder opened and selected.
@@ -31,19 +33,22 @@ export async function newNoteHere(title = '') {
   setCurrentFolder(id);
   const f = sync.get(id);
   for (const a of [...ancestors(f), f]) setOpen(a.id, true);
-  state.notesView = 'tree';
-  localStorage.setItem('mimnotes.notesView', 'tree');
+  showFolderTree();
   newNote(typeof title === 'string' ? title : '', id);
 }
 
-export async function newFolder(parent = '') {
+// A new folder in `space` (a folder inside another one takes that folder's space).
+export async function newFolder(parent = '', space = 'notes') {
+  if (parent) space = folderSpace(sync.get(parent));
   const name = await askName(parent ? `New folder in "${noteTitle(sync.get(parent))}"` : 'New folder', '', 'Create');
   if (!name) return null;
-  const order = bottomOrder(parent); // folders put in order by hand: the new one goes at the bottom
-  const f = await sync.save({ type: 'folder', title: name, parent, ...(order !== null ? { meta: { order } } : {}) });
+  const order = bottomOrder(parent, null, space); // folders put in order by hand: the new one goes at the bottom
+  if (space === 'secrets' && !vault.key) { toast('Unlock Secrets first.'); return null; }
+  const title = space === 'secrets' ? await sealName(name) : name; // Secrets folder names are encrypted
+  const f = await sync.save({ type: 'folder', title, parent, meta: { space, ...(order !== null ? { order } : {}) } });
   if (parent) setOpen(parent, true);
   setOpen(f.id, true);
-  setCurrentFolder(f.id);
+  if (space === 'notes') setCurrentFolder(f.id);
   toast('Folder created');
   return f;
 }
@@ -51,9 +56,11 @@ export async function newFolder(parent = '') {
 export async function renameFolder(id) {
   const f = sync.get(id);
   if (!f) return;
-  const name = await askName('Rename folder', f.title, 'Rename');
-  if (!name || name === f.title) return;
-  await sync.save({ id, type: 'folder', title: name });
+  const secret = folderSpace(f) === 'secrets';
+  if (secret && !vault.key) return toast('Unlock Secrets first.');
+  const name = await askName('Rename folder', noteTitle(f), 'Rename');
+  if (!name || name === noteTitle(f)) return;
+  await sync.save({ id, type: 'folder', title: secret ? await sealName(name) : name });
   render();
 }
 
@@ -64,6 +71,7 @@ function pickDestination(item) {
   const list = $('#moveList');
   const here = parentId(item);
   const isFolder = item.type === 'folder';
+  const space = spaceOf(item);
   const blocked = (x) => x.id === item.id || ancestors(x).some((a) => a.id === item.id);
   let chosen = null;
   $('#moveTitle').textContent = `Move "${item.type === 'secret' ? vault.plain.get(item.id)?.data?.name || 'secret' : item.type === 'link' ? item.title || item.url : noteTitle(item)}" to…`;
@@ -79,7 +87,7 @@ function pickDestination(item) {
     const q = filter.value.trim().toLowerCase();
     const out = [option('', 'Top level', '', 'home')];
     if (!q) {
-      const tree = buildTree();
+      const tree = buildTree(space);
       const walk = (pid, depth) => {
         for (const f of tree.get(pid).folders) {
           if (blocked(f)) continue;
@@ -89,7 +97,7 @@ function pickDestination(item) {
       };
       walk('', 0);
     } else {
-      for (const f of sync.list('folder').filter((f) => !blocked(f) && matches(q, f.title)).sort(byTitle)) {
+      for (const f of foldersIn(space).filter((f) => !blocked(f) && matches(q, noteTitle(f))).sort(byTitle)) {
         out.push(option(f.id, noteTitle(f), pathLabel(f), 'folder'));
       }
       if (item.type === 'note') {
@@ -97,7 +105,7 @@ function pickDestination(item) {
         for (const n of notes) out.push(option(n.id, noteTitle(n), `sub-note${pathLabel(n) ? ` · ${pathLabel(n)}` : ''}`, 'note'));
       }
     }
-    if (out.length === 1 && !q && !isFolder) out.push(el('p', { class: 'muted small', text: 'No folders yet. Create one from the Notes list.' }));
+    if (out.length === 1 && !q && !isFolder) out.push(el('p', { class: 'muted small', text: 'No folders here yet. Make one with the New folder button on this page.' }));
     fill(list, ...out);
   };
   filter.value = '';
@@ -119,7 +127,7 @@ export async function moveItem(id) {
     if (!vault.key || !p?.data) return toast('Unlock Secrets first.');
     await sync.save({ id, type: 'secret', body: await encrypt(vault.key, { ...p.data, folder: dest }) });
   } else if (item.type === 'folder') {
-    const order = bottomOrder(dest, id);
+    const order = bottomOrder(dest, id, folderSpace(item));
     const { order: _old, ...rest } = item.meta || {};
     await sync.save({ id, type: 'folder', parent: dest, meta: order !== null ? { ...rest, order } : rest });
   } else {
@@ -167,11 +175,17 @@ export async function noteMenu(id) {
   const act = await actionSheet(noteTitle(n), whereText(n), [
     { value: 'edit', label: 'Edit', icon: 'edit' },
     { value: 'sub', label: 'Add a sub-note', icon: 'plus' },
+    canMove(id, -1) ? { value: 'up', label: 'Move up', icon: 'up' } : null,
+    canMove(id, 1) ? { value: 'down', label: 'Move down', icon: 'down' } : null,
+    isOrdered(id) ? { value: 'az', label: 'Sort these notes A–Z', icon: 'sort' } : null,
     { value: 'move', label: 'Move…', icon: 'move' },
     { value: 'delete', label: 'Delete', icon: 'trash', danger: true },
-  ]);
+  ].filter(Boolean));
   if (act === 'edit') openForEditing(id);
   else if (act === 'sub') newNote('', id);
+  else if (act === 'up') moveFolderBy(id, -1);
+  else if (act === 'down') moveFolderBy(id, 1);
+  else if (act === 'az') sortLevel(id);
   else if (act === 'move') moveItem(id);
   else if (act === 'delete') deleteItem(id);
 }
@@ -190,12 +204,11 @@ export function openForEditing(id) {
 export async function folderMenu(id) {
   const f = sync.get(id);
   if (!f) return;
-  const ordered = buildTree().get(parentId(f)).folders.some((x) => folderOrder(x) !== null);
+  const space = folderSpace(f);
+  const ordered = buildTree(space).get(parentId(f)).folders.some((x) => folderOrder(x) !== null);
   const act = await actionSheet(noteTitle(f), whereText(f), [
-    { value: 'note', label: 'New note here', icon: 'plus' },
+    space === 'notes' ? { value: 'note', label: 'New note here', icon: 'plus' } : null,
     { value: 'folder', label: 'New folder inside', icon: 'folder-plus' },
-    { value: 'link', label: 'Add or see links here', icon: 'link' },
-    { value: 'files', label: 'Upload or see files here', icon: 'file' },
     { value: 'rename', label: 'Rename', icon: 'edit' },
     canMove(id, -1) ? { value: 'up', label: 'Move up', icon: 'up' } : null,
     canMove(id, 1) ? { value: 'down', label: 'Move down', icon: 'down' } : null,
@@ -204,9 +217,10 @@ export async function folderMenu(id) {
     { value: 'delete', label: 'Delete folder', icon: 'trash', danger: true },
   ].filter(Boolean));
   if (act === 'note') newNote('', id);
-  else if (act === 'folder') { if (await newFolder(id)) render(); }
-  else if (act === 'link') { state.linkFolder = id; go('links'); }
-  else if (act === 'files') { state.fileFolder = id; go('files'); }
+  else if (act === 'folder') {
+    const nf = await newFolder(id);
+    if (nf) { setFilter(space, nf.id); render(); }
+  }
   else if (act === 'rename') renameFolder(id);
   else if (act === 'up') moveFolderBy(id, -1);
   else if (act === 'down') moveFolderBy(id, 1);
@@ -215,13 +229,23 @@ export async function folderMenu(id) {
   else if (act === 'delete') deleteFolder(id);
 }
 
-// Folder filter for Links and Secrets, with a shortcut to make a new folder.
-export function folderFilter(value, onChange) {
-  const sel = el('select', { 'aria-label': 'Folder', onchange: (e) => onChange(e.target.value) }, folderOptions(value, { all: true }));
+// The folder picked in the Links, Files or Secrets filter.
+function setFilter(space, id) {
+  if (space === 'links') state.linkFolder = id;
+  else if (space === 'files') state.fileFolder = id;
+  else if (space === 'secrets') vault.folder = id;
+}
+
+// Folder filter for Links, Files and Secrets (their own folders only), with New folder and, for the
+// picked folder, its options (rename, move, order, delete), since these folders are not in the Notes tree.
+export function folderFilter(value, onChange, space) {
+  const sel = el('select', { 'aria-label': 'Folder', onchange: (e) => onChange(e.target.value) }, folderOptions(value, { all: true, space }));
+  const picked = value !== 'all' && value !== '' ? sync.get(value) : null;
   return el('div', { class: 'folder-filter' },
     el('label', { class: 'folder-pick' }, icon('folder'), sel),
     el('button', { class: 'icon-btn', type: 'button', title: 'New folder', 'aria-label': 'New folder', onclick: async () => {
-      const f = await newFolder(value === 'all' ? '' : value);
+      const f = await newFolder(picked ? picked.id : '', space);
       if (f) onChange(f.id);
-    } }, icon('folder-plus')));
+    } }, icon('folder-plus')),
+    picked ? el('button', { class: 'icon-btn', type: 'button', title: 'Folder options', 'aria-label': `Options for folder ${noteTitle(picked)}`, onclick: () => folderMenu(picked.id) }, icon('menu')) : null);
 }

@@ -1,5 +1,5 @@
 // Reminders: list in the Journal, the reminder dialog, in-app alerts and email settings.
-import { lastOccurrence, nextOccurrence, REPEATS } from './remind.js';
+import { lastOccurrence, localTz, nextOccurrence, REPEATS, validTz } from './remind.js';
 import { api } from './sync.js';
 import { state, sync } from './core.js';
 import { refreshList } from './editor.js';
@@ -97,11 +97,16 @@ export async function openReminder(id = null, day = today()) {
   $('#remPushHint').textContent = pushState.on
     ? 'This device also gets a notification, even when mimnotes is closed.'
     : 'You also get an alert on this device while mimnotes is open. For alerts when it is closed: ⋯ → Notifications.';
+  // The time is clock time where the reminder was set (its tz); new ones use this device's time zone.
+  const tz = validTz(r?.meta?.tz) ? r.meta.tz : validTz(localTz()) ? localTz() : '';
+  const tzHint = $('#remTzHint');
+  tzHint.hidden = !tz || tz === localTz();
+  tzHint.textContent = `The time is in ${tz.replace(/_/g, ' ')} time, where this reminder was set (this device is on ${localTz().replace(/_/g, ' ')} time).`;
   const del = $('#remDelete');
   del.hidden = !r;
   del.onclick = async () => {
     d.close('cancel');
-    if (!(await confirmDialog('Delete reminder?', `"${r.title}" will be deleted on all your devices.`))) return;
+    if (!(await confirmDialog('Delete reminder?', `"${r.title}" will be deleted on all your devices. You can restore it from ⋯ → Trash for 30 days.`))) return;
     await sync.remove(r.id);
     refreshList();
     toast('Reminder deleted');
@@ -119,7 +124,7 @@ export async function openReminder(id = null, day = today()) {
     title: title.slice(0, 300),
     body: $('#remNote').value.trim(),
     day: $('#remDay').value,
-    meta: { time: $('#remTime').value || '09:00', repeat: $('#remRepeat').value, email: $('#remEmail').checked, done: false },
+    meta: { time: $('#remTime').value || '09:00', repeat: $('#remRepeat').value, email: $('#remEmail').checked, done: false, ...(tz ? { tz } : {}) },
   });
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
   refreshList();
@@ -150,7 +155,21 @@ async function alertReminder(r, when) {
   } catch { /* the toast was shown */ }
 }
 
+// Reminders saved before they had a time zone: they meant this device's clock, so they get its time zone
+// (once). Then the server sends their push and email at the right time even if its own TZ differs.
+const zoned = new Set();
+function addTimeZones() {
+  const tz = localTz();
+  if (!validTz(tz) || !navigator.onLine) return;
+  for (const r of sync.list('reminder')) {
+    if (r.meta?.done || validTz(r.meta?.tz) || zoned.has(r.id)) continue;
+    zoned.add(r.id);
+    sync.save({ id: r.id, type: 'reminder', meta: { ...r.meta, tz } });
+  }
+}
+
 export function checkReminders() {
+  addTimeZones();
   const now = Date.now();
   let fired = false;
   for (const r of sync.list('reminder')) {

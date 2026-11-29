@@ -135,6 +135,7 @@ const drive = new Drive({
   hasData: () => store.itemCount() > 0,
   filesDir: files.dir,
   fileList: () => files.driveList(),
+  removedFileList: () => files.driveRemovedList(),
   log,
 });
 
@@ -363,7 +364,37 @@ async function api(req, res, url) {
     }
     if (method === 'GET' || method === 'HEAD') return files.serve(req, res, id, { download: url.searchParams.has('dl'), securityHeaders: SECURITY_HEADERS });
   }
+  const tm = route.match(/^\/files\/([^/]+)\/thumb$/);
+  if (tm) {
+    const id = decodeURIComponent(tm[1]);
+    if (method === 'PUT') return send(res, 200, await files.receiveThumb(req, id));
+    if (method === 'GET' || method === 'HEAD') return files.serveThumb(req, res, id, SECURITY_HEADERS);
+  }
   if (route === '/files' && method === 'GET') return send(res, 200, { maxMb: MAX_FILE_MB });
+
+  // Trash: deleted items, kept 30 days. Restore brings one back on every device (a normal change).
+  if (route === '/trash' && method === 'GET') return send(res, 200, { items: store.trashList(), days: 30 });
+  if (route === '/trash' && method === 'DELETE') {
+    const gone = store.dropTrash();
+    for (const g of gone) if (g.type === 'file') files.removeNow(g.id);
+    return send(res, 200, { removed: gone.length });
+  }
+  const trm = route.match(/^\/trash\/([^/]+)(\/restore)?$/);
+  if (trm) {
+    const id = decodeURIComponent(trm[1]);
+    const t = store.trashItem(id);
+    if (!t) return fail(res, 404, 'Not in the trash any more');
+    if (trm[2] && method === 'POST') {
+      if (t.type === 'file' && !files.hasBytes(id)) return fail(res, 409, 'The file itself is no longer on the server, so it cannot be restored.');
+      const result = store.restore(id);
+      return result.item ? send(res, 200, result) : fail(res, 404, 'Not in the trash any more');
+    }
+    if (!trm[2] && method === 'DELETE') {
+      store.dropTrash(id);
+      if (t.type === 'file') files.removeNow(id);
+      return send(res, 200, { ok: true });
+    }
+  }
 
   const m = route.match(/^\/items\/([^/]+)$/);
   if (m) {

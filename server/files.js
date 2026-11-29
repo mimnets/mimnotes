@@ -13,6 +13,17 @@ import { ValidationError } from './db.js';
 const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const DAY = 24 * 3600 * 1000;
 const KEEP_DELETED_DAYS = 30;
+const MAX_THUMB = 400 * 1024;
+
+// Thumbnails (small pictures for the Media grid and for pictures in notes) are made by the browser,
+// which can decode every picture and video it shows (the server has no image library), and stored in
+// DATA_DIR/files/thumbs/<id>.webp or .jpg. They are not in the Drive backup: they can be made again.
+const THUMB_TYPES = { webp: 'image/webp', jpg: 'image/jpeg' };
+function thumbType(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+}
 
 // Shown in the browser. Anything not listed is sent as a download.
 const INLINE = {
@@ -43,10 +54,73 @@ export class Files {
   constructor({ dataDir, store, maxBytes, log = console.log }) {
     this.dir = path.join(dataDir, 'files');
     this.tmp = path.join(this.dir, '.tmp');
+    this.thumbs = path.join(this.dir, 'thumbs');
     this.store = store;
     this.maxBytes = maxBytes;
     this.log = log;
     fs.mkdirSync(this.tmp, { recursive: true });
+    fs.mkdirSync(this.thumbs, { recursive: true });
+  }
+
+  thumbFile(id) {
+    for (const ext of Object.keys(THUMB_TYPES)) {
+      const p = path.join(this.thumbs, `${id}.${ext}`);
+      if (fs.existsSync(p)) return { p, ext };
+    }
+    return null;
+  }
+
+  // PUT /api/files/<id>/thumb: a JPEG or WebP (checked by its first bytes) of at most 400 KB, for a
+  // live picture or video. Replaces an older one.
+  async receiveThumb(req, id) {
+    const item = ID_RE.test(id) ? this.store.get(id) : null;
+    if (!item || item.deleted || item.type !== 'file') throw Object.assign(new Error('File not found'), { status: 404 });
+    if (!['image', 'video'].includes(item.meta?.kind)) throw new ValidationError('Only pictures and videos have thumbnails');
+    if (Number(req.headers['content-length']) > MAX_THUMB) throw Object.assign(new Error('Thumbnail too large'), { status: 413 });
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_THUMB) throw Object.assign(new Error('Thumbnail too large'), { status: 413 });
+      chunks.push(c);
+    }
+    const buf = Buffer.concat(chunks);
+    const ext = thumbType(buf);
+    if (!ext) throw new ValidationError('A thumbnail must be a JPEG or WebP picture');
+    const old = this.thumbFile(id);
+    const tmp = path.join(this.tmp, `${id}-thumb-${Date.now()}`);
+    fs.writeFileSync(tmp, buf, { mode: 0o600 });
+    if (old) fs.rmSync(old.p, { force: true });
+    fs.renameSync(tmp, path.join(this.thumbs, `${id}.${ext}`));
+    return { ok: true, size };
+  }
+
+  // GET /api/files/<id>/thumb. 404 when there is none yet (the app then shows the full picture and
+  // makes one).
+  serveThumb(req, res, id, securityHeaders) {
+    const item = ID_RE.test(id) ? this.store.get(id) : null;
+    const t = item && !item.deleted && item.type === 'file' ? this.thumbFile(id) : null;
+    if (!t) {
+      res.writeHead(404, { ...securityHeaders, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('No thumbnail');
+    }
+    const stat = fs.statSync(t.p);
+    const headers = {
+      ...securityHeaders,
+      'Content-Type': THUMB_TYPES[t.ext],
+      'Cache-Control': 'private, no-cache', // as for files: a deleted file's picture must not stay in the cache
+      ETag: `"t-${id}-${stat.size}-${Math.round(stat.mtimeMs)}"`,
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; sandbox",
+      'Content-Length': stat.size,
+    };
+    if (req.headers['if-none-match'] === headers.ETag) {
+      delete headers['Content-Length'];
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(t.p).on('error', () => res.destroy()).pipe(res);
   }
 
   file(id) {
@@ -161,6 +235,25 @@ export class Files {
       .map((i) => i.id);
   }
 
+  // "Delete forever" in the trash: the bytes and thumbnail go now instead of after 30 days.
+  removeNow(id) {
+    if (!ID_RE.test(id)) return;
+    fs.rmSync(this.file(id), { force: true });
+    const t = this.thumbFile(id);
+    if (t) fs.rmSync(t.p, { force: true });
+  }
+
+  hasBytes(id) {
+    return ID_RE.test(id) && fs.existsSync(this.file(id));
+  }
+
+  // Ids of files deleted in the app over 30 days ago: removed from Google Drive as well (the same rule as
+  // purge() here). Files Drive has that the database doesn't know are never removed (after restoring an
+  // older database they are the newer uploads).
+  driveRemovedList() {
+    return this.store.deletedIds('file', Date.now() - KEEP_DELETED_DAYS * DAY);
+  }
+
   // Bytes of files deleted over 30 days ago, and stale partial uploads. Files with no item at all are kept:
   // after restoring an older database they are the files uploaded since, and the item may come back.
   purge() {
@@ -178,11 +271,22 @@ export class Files {
         removed++;
       }
     }
+    // Thumbnails of files deleted over 30 days ago (or whose bytes are gone).
+    for (const name of fs.readdirSync(this.thumbs)) {
+      const id = name.replace(/\.(webp|jpg)$/, '');
+      const item = ID_RE.test(id) ? this.store.get(id) : null;
+      if ((item?.deleted && now - item.updatedAt > KEEP_DELETED_DAYS * DAY) || (item && !fs.existsSync(this.file(id)))) {
+        fs.rmSync(path.join(this.thumbs, name), { force: true });
+      }
+    }
     for (const name of fs.readdirSync(this.tmp)) {
       const p = path.join(this.tmp, name);
       try { if (now - fs.statSync(p).mtimeMs > DAY) fs.rmSync(p, { force: true }); } catch { /* gone */ }
     }
     if (removed) this.log(`Removed ${removed} deleted file(s) older than ${KEEP_DELETED_DAYS} days`);
+    // The trash keeps deleted notes, links… as long as files keep their bytes.
+    const pruned = this.store.pruneTrash(now - KEEP_DELETED_DAYS * DAY);
+    if (pruned) this.log(`Emptied ${pruned} item(s) from the trash (deleted over ${KEEP_DELETED_DAYS} days ago)`);
   }
 
   start() {

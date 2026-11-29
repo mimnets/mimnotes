@@ -22,6 +22,8 @@ async function call(method, url, body) {
   return { status: res.status, data };
 }
 
+export { call as apiCall }; // for small API calls elsewhere (trash.js)
+
 export const api = {
   login: (password) => call('POST', '/api/login', { password }),
   setupStatus: () => call('GET', '/api/setup'),
@@ -208,12 +210,15 @@ export class Sync extends EventTarget {
       return;
     }
     if (p.item.type === 'reminder') {
+      // Two devices giving an old reminder its time zone at once: nothing worth telling.
+      const same = (a, b) => a.title === b.title && a.body === b.body && a.day === b.day && a.meta?.time === b.meta?.time && a.meta?.repeat === b.meta?.repeat;
+      if (!serverItem.deleted && same(serverItem, p.item)) return;
       this.emit('notice', { message: `Reminder "${serverItem.title || p.item.title}" was changed on another device. That version was kept.` });
       return;
     }
     if (p.item.type === 'folder') {
       // Folders: the other device's name wins; items inside are not affected.
-      if (serverItem.deleted) this.emit('notice', { message: `Folder "${p.item.title}" was deleted on another device. Its contents moved up a level.` });
+      if (serverItem.deleted) this.emit('notice', { message: `Folder "${p.item.title?.startsWith('enc:') ? 'in Secrets' : p.item.title}" was deleted on another device. Its contents moved up a level.` });
       return;
     }
     if (serverItem.deleted || serverItem.body !== p.item.body || serverItem.title !== p.item.title || serverItem.url !== p.item.url) {
