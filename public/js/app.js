@@ -21,6 +21,8 @@ import './importer.js';
 import './layout.js';
 import './reorder.js';
 import './trash.js';
+import './logview.js';
+import { devlog } from './devlog.js';
 
 function parseRoute() {
   const [, t = 'notes', part = null] = location.hash.replace(/^#/, '').split('/');
@@ -129,6 +131,17 @@ $('#syncBtn').addEventListener('click', () => {
 });
 
 sync.addEventListener('state', updateSyncBadge);
+
+// Sync trouble goes to the log (⋯ → Logs), once per new problem.
+let lastSyncProblem = '';
+sync.addEventListener('state', (e) => {
+  const { state: s, message } = e.detail || {};
+  const problem = s === 'auth' ? `Sync: signed out (${message || 'session ended'}); files and music cannot load until you sign in again`
+    : s === 'error' ? `Sync failed: ${message}` : '';
+  if (problem && problem !== lastSyncProblem) devlog(s === 'auth' ? 'warn' : 'error', problem);
+  if (s === 'idle' && lastSyncProblem) devlog('info', 'Sync works again');
+  if (s === 'idle' || problem) lastSyncProblem = problem;
+});
 
 sync.addEventListener('notice', (e) => toast(e.detail.message));
 

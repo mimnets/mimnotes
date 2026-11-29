@@ -9,6 +9,7 @@ import { enqueue, isPlaying, nowPlaying, playerEvents, playList, togglePlay } fr
 import { bottomOrder } from './reorder.js';
 import { thumbFromFile, thumbImage, thumbVideo } from './thumbs.js';
 import { dataTable, shortDate, sorted, viewBar, viewOf } from './views.js';
+import { devlog, mb, secs } from './devlog.js';
 import { ancestors, byPosition, foldersIn, inFolder, liveFilter, openSet, parentId, pathLabel, pathOrNone, setOpen } from './tree.js';
 import { $, actionSheet, ago, askName, confirmDialog, el, fill, icon, listHeader, matches, toast, withStyle } from './ui.js';
 
@@ -445,8 +446,48 @@ export function putFile(file, parent = '', onProgress = null, onXhr = null) {
     xhr.open('PUT', `/api/files/${id}?name=${encodeURIComponent(file.name)}&parent=${encodeURIComponent(parent)}`);
     xhr.setRequestHeader('X-Notes-App', '1');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = (e) => onProgress?.(e.loaded);
+    // The log (⋯ → Logs): big uploads from start to end, a stall (no progress for 30 s), a long wait for
+    // the server's answer after everything was sent (a proxy holding the file), and every failure.
+    const big = file.size >= 10 * 1048576;
+    const t0 = Date.now();
+    let loaded = 0;
+    let lastMove = t0;
+    let sentAt = 0;
+    let stalled = false;
+    let waited = false;
+    const pct = () => Math.floor((loaded / file.size) * 100);
+    if (big) devlog('info', `Upload started: ${file.name} (${mb(file.size)})`);
+    const watch = setInterval(() => {
+      const now = Date.now();
+      if (!sentAt && !stalled && now - lastMove >= 30_000) {
+        stalled = true;
+        devlog('warn', `Upload of ${file.name} has not moved for ${secs(now - lastMove)}, at ${pct()} % (${mb(loaded)} of ${mb(file.size)})${navigator.onLine ? '' : '; this device is offline'}`);
+      }
+      if (sentAt && !waited && now - sentAt >= 30_000) {
+        waited = true;
+        devlog('warn', `Upload of ${file.name}: everything was sent ${secs(now - sentAt)} ago, still waiting for the server's answer (a proxy may be holding the file before passing it on)`);
+      }
+    }, 5000);
+    const fail = (msg, status) => {
+      clearInterval(watch);
+      const hint = status === 0 ? ' — the connection closed before the server answered (network dropped, or a proxy closed it)'
+        : status === 413 ? ' — the server or its proxy refused the size (Nginx Proxy Manager: client_max_body_size)'
+          : status === 502 || status === 504 ? ' — the proxy got no answer from the app in time (proxy timeout, or the app restarted)'
+            : '';
+      devlog('error', `Upload of ${file.name} (${mb(file.size)}) failed at ${pct()} % after ${secs(Date.now() - t0)}: ${msg}${status ? ` (HTTP ${status})` : ''}${hint}`);
+    };
+    xhr.upload.onprogress = (e) => {
+      loaded = e.loaded;
+      lastMove = Date.now();
+      if (stalled) {
+        stalled = false;
+        devlog('info', `Upload of ${file.name} is moving again, at ${pct()} %`);
+      }
+      onProgress?.(e.loaded);
+    };
+    xhr.upload.onload = () => { sentAt = Date.now(); loaded = file.size; };
     xhr.onload = async () => {
+      clearInterval(watch);
       let data = null;
       try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
       if (xhr.status === 200 && data?.item) {
@@ -455,13 +496,20 @@ export function putFile(file, parent = '', onProgress = null, onXhr = null) {
         sync.schedulePush(500);
         const { kind, view } = data.item.meta || {};
         if (view && (kind === 'image' || kind === 'video')) thumbFromFile(data.item.id, file, kind); // in the background
+        if (big) devlog('info', `Uploaded ${file.name} (${mb(file.size)}) in ${secs(Date.now() - t0)}${sentAt && Date.now() - sentAt > 5000 ? `; the server answered ${secs(Date.now() - sentAt)} after it was all sent` : ''}`);
         resolve(data.item);
       } else {
-        reject(new Error(xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`));
+        const msg = xhr.status === 413 ? (data?.error || 'Too large for the server or its proxy (see README: Files)') : data?.error || `Upload failed (${xhr.status})`;
+        fail(msg, xhr.status);
+        reject(new Error(msg));
       }
     };
-    xhr.onerror = () => reject(new Error('Upload failed: no connection to the server'));
-    xhr.onabort = () => reject(Object.assign(new Error('Cancelled'), { aborted: true }));
+    xhr.onerror = () => { fail('no connection to the server', 0); reject(new Error('Upload failed: no connection to the server')); };
+    xhr.onabort = () => {
+      clearInterval(watch);
+      devlog('info', `Upload of ${file.name} cancelled at ${pct()} %`);
+      reject(Object.assign(new Error('Cancelled'), { aborted: true }));
+    };
     xhr.send(file);
   });
 }

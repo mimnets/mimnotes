@@ -968,3 +968,24 @@ a.file-tab { text-decoration: none; }
 .folder-empty { margin: 0 0 0 12px; padding: 2px 10px; }
 .data-table tr.folder-row .file-name { font-weight: 600; }
 @media (max-width: 700px) { .file-list > .file-row, .file-list > .folder-empty { margin-left: calc(var(--depth, 0) * 14px); } }
+
+/* ---------- logs (logview.js) ---------- */
+
+.log-dialog[open] { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; gap: 10px; padding: 18px; width: min(900px, calc(100% - 24px)); height: min(720px, calc(100dvh - 24px)); }
+.log-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.log-tools .chips { flex-wrap: wrap; }
+.log-search { flex: 1; min-width: 160px; }
+.log-list { overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-size: 0.85rem; }
+.log-row { display: grid; grid-template-columns: auto auto minmax(90px, auto) minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.log-row:last-child { border-bottom: 0; }
+.log-time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.log-level { font: 600 0.68rem var(--font); text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.log-level.warn { background: color-mix(in srgb, #e67e22 18%, transparent); color: #b9640f; }
+.log-level.error { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.log-source { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.log-msg { font-family: var(--mono); font-size: 0.8rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.log-row.level-error { background: color-mix(in srgb, var(--danger) 5%, transparent); }
+@media (max-width: 700px) {
+  .log-row { grid-template-columns: auto auto minmax(0, 1fr); }
+  .log-msg { grid-column: 1 / -1; }
+}

@@ -11,6 +11,7 @@ import { Drive } from './drive.js';
 import { Reminders } from './reminders.js';
 import { Push } from './push.js';
 import { Files } from './files.js';
+import { LEVELS, Logs, splitLevel } from './logs.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -24,7 +25,16 @@ const TRUST_PROXY = env.TRUST_PROXY !== 'false';
 const SESSION_DAYS = Math.max(1, Number(env.SESSION_DAYS || 90));
 const SESSION_TTL = SESSION_DAYS * 24 * 3600 * 1000;
 
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+// Everything logged also goes to the app's own log (⋯ → Logs), once DATA_DIR can be written.
+let appLog = null;
+const fmt = (a) => a.map((x) => (x instanceof Error ? x.stack || x.message : typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ');
+const log = (...a) => {
+  console.log(new Date().toISOString(), ...a);
+  if (appLog) {
+    const [level, msg] = splitLevel(fmt(a));
+    appLog.add(level, msg);
+  }
+};
 
 // In Docker the server starts as root so it can take ownership of the mounted data folders
 // (Docker creates missing bind-mount folders as root), then it runs as the unprivileged 'node' user.
@@ -90,6 +100,8 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 fs.mkdirSync(RCLONE_DIR, { recursive: true });
 dropRoot();
+appLog = new Logs(path.join(DATA_DIR, 'logs.jsonl'));
+log('Server starting');
 pw = loadPassword();
 // rclone looks for its settings here.
 process.env.RCLONE_CONFIG = path.join(RCLONE_DIR, 'rclone.conf');
@@ -373,6 +385,25 @@ async function api(req, res, url) {
   if (route === '/files' && method === 'GET') return send(res, 200, { maxMb: MAX_FILE_MB });
 
   // Trash: deleted items, kept 30 days. Restore brings one back on every device (a normal change).
+  // The app's log: server lines plus what devices report (uploads, errors in the page).
+  if (route === '/logs' && method === 'GET') return send(res, 200, { entries: appLog.list(url.searchParams.get('limit')) });
+  if (route === '/logs' && method === 'DELETE') {
+    appLog.clear();
+    log('Log cleared from the app');
+    return send(res, 200, { ok: true });
+  }
+  if (route === '/logs' && method === 'POST') {
+    const { device, entries } = await readJson(req, 64 * 1024);
+    const source = `device: ${String(device || 'unknown').slice(0, 60)}`;
+    const now = Date.now();
+    for (const e of (Array.isArray(entries) ? entries : []).slice(0, 50)) {
+      if (!e || typeof e.msg !== 'string') continue;
+      const t = Number(e.t);
+      appLog.add(LEVELS.has(e.level) ? e.level : 'info', e.msg, source, Number.isFinite(t) && Math.abs(now - t) < 7 * 86400_000 ? t : now);
+    }
+    return send(res, 200, { ok: true });
+  }
+
   if (route === '/trash' && method === 'GET') return send(res, 200, { items: store.trashList(), days: 30 });
   if (route === '/trash' && method === 'DELETE') {
     const gone = store.dropTrash();
@@ -550,8 +581,13 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (err) {
-    if (err instanceof ValidationError) return fail(res, 400, err.message);
-    if (err.status) return fail(res, err.status, err.message);
+    if (err instanceof ValidationError || err.status) {
+      // Refused requests are worth seeing in the log too (a too-large or cut-off upload, a bad item).
+      if (!/^\/api\/(items|changes)/.test(url.pathname) || err.status >= 413) log(`${req.method} ${url.pathname.slice(0, 160)} refused (${err.status || 400}): ${err.message}`);
+      return fail(res, err.status || 400, err.message);
+    }
+    // A request the other side closed (a cancelled or dropped upload) is already in the log, in words.
+    if (/^(aborted|ECONNRESET|EPIPE)$/.test(err.code || err.message)) return;
     log('Error', req.method, url.pathname, err);
     if (!res.headersSent) fail(res, 500, 'Server error');
   }

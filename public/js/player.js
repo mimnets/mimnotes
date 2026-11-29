@@ -4,6 +4,7 @@
 // The queue, track, position, volume and speed are remembered on this device.
 import { sync } from './core.js';
 import { $, el, fill, icon, toast } from './ui.js';
+import { devlog } from './devlog.js';
 
 const KEY = 'mimnotes.player';
 const RATES = [1, 1.25, 1.5, 1.75, 2, 0.75];
@@ -14,6 +15,29 @@ const P = { queue: [], index: -1, shuffle: false, repeat: 'off', rate: 1, volume
 export const playerEvents = new EventTarget(); // 'track': the current track or play state changed
 
 const fileUrl = (id) => `/api/files/${encodeURIComponent(id)}`;
+
+// ---------- log (⋯ → Logs): why it played, paused or stopped ----------
+// A pause the app did not ask for (the phone, the browser, a call) is logged as a warning, and so is a
+// play the browser refused (often: the app was in the background when the next track had to start).
+let ourPause = false; // the next 'pause' event was asked for here (button, lock screen, stop)
+const where = () => `${document.visibilityState === 'hidden' ? 'app in the background' : 'app open'}${navigator.onLine ? '' : ', offline'}`;
+const plog = (level, msg) => devlog(level, `Player: ${msg}`);
+
+function tryPlay(why) {
+  const id = current();
+  const p = audio.play();
+  p?.catch((err) => {
+    if (err?.name === 'AbortError' || err?.name === 'NotSupportedError') return; // replaced by a newer track; or the file failed (the 'error' line says why)
+    plog('warn', `could not start "${titleOf(id)}" (${why}, ${where()}): ${err?.name || 'Error'}${err?.name === 'NotAllowedError' ? ' — the browser blocked playing without a tap (often because the app was in the background or the screen was locked)' : `: ${err?.message || ''}`}`);
+  });
+  return p;
+}
+
+function pauseHere(why) {
+  if (audio.paused) return;
+  ourPause = why;
+  audio.pause();
+}
 const live = (id) => sync.get(id)?.type === 'file';
 const current = () => P.queue[P.index] || null;
 const titleOf = (id) => sync.get(id)?.title || 'Removed file';
@@ -45,7 +69,10 @@ function load(i, { play = true, pos = 0 } = {}) {
   audio.src = fileUrl(id);
   audio.playbackRate = P.rate;
   if (pos) audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(pos, (audio.duration || pos) - 1); }, { once: true });
-  if (play) audio.play().catch(() => {});
+  if (play) {
+    plog('info', `playing "${titleOf(id)}" (${i + 1} of ${P.queue.length}${P.shuffle ? ', shuffle' : ''}${P.repeat !== 'off' ? `, repeat ${P.repeat}` : ''}; ${where()})`);
+    tryPlay('track start');
+  }
   mediaSession();
   save(true);
   render();
@@ -79,8 +106,8 @@ export const isPlaying = () => !audio.paused && !!current();
 export function togglePlay(id = null) {
   if (id && id !== current()) return;
   if (!current()) return;
-  if (audio.paused) audio.play().catch(() => {});
-  else audio.pause();
+  if (audio.paused) tryPlay('play pressed');
+  else pauseHere('pause pressed');
 }
 
 function nextIndex() {
@@ -98,12 +125,13 @@ function nextIndex() {
 export function next(auto = false) {
   if (auto && P.repeat === 'one') {
     audio.currentTime = 0;
-    audio.play().catch(() => {});
+    tryPlay('repeat one');
     return;
   }
   const i = nextIndex();
   if (i < 0) {
     if (!auto) toast('End of the queue');
+    else plog('info', `end of the queue (${P.queue.length} track${P.queue.length === 1 ? '' : 's'}, repeat off): stopped`);
     return;
   }
   P.history.push(P.index);
@@ -125,13 +153,15 @@ function removeAt(i) {
   const playing = i === P.index;
   P.queue.splice(i, 1);
   P.history = [];
-  if (!P.queue.length) return stop();
+  if (!P.queue.length) return stop('the last track was removed from the queue');
   if (i < P.index) P.index--;
   if (playing) load(Math.min(i, P.queue.length - 1), { play: !audio.paused });
   else { save(true); render(); emit(); }
 }
 
-export function stop() {
+export function stop(why = 'closed') {
+  if (current()) plog('info', `stopped: ${why}`);
+  ourPause = why;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
@@ -149,12 +179,39 @@ export function stop() {
 
 audio.addEventListener('ended', () => next(true));
 audio.addEventListener('play', () => { render(); emit(); });
-audio.addEventListener('pause', () => { render(); emit(); save(true); });
+audio.addEventListener('pause', () => {
+  // Not asked for here and not the end of a track: the system or the browser paused it.
+  if (!ourPause && !audio.ended && current()) plog('warn', `paused by the phone or browser, not by a button (${where()}, at ${Math.round(audio.currentTime)} s of "${titleOf(current())}")`);
+  else if (ourPause === 'lock screen / headset pause') plog('info', 'paused from the lock screen or headset');
+  ourPause = false;
+  render(); emit(); save(true);
+});
+// Slow or stuck loading: once per track, after 10 s of waiting.
+let waitTimer = null;
+audio.addEventListener('waiting', () => {
+  clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => { if (!audio.paused && audio.readyState < 3) plog('warn', `waiting 10 s for "${titleOf(current())}" to load (${where()}; slow or dropped connection?)`); }, 10_000);
+});
+audio.addEventListener('playing', () => clearTimeout(waitTimer));
+// The page being put to sleep (phones do this to background tabs) and woken.
+document.addEventListener('visibilitychange', () => {
+  if (!current() || audio.paused) return;
+  plog('info', document.visibilityState === 'hidden' ? 'app went to the background while playing' : 'app is open again, still playing');
+});
+document.addEventListener('freeze', () => { if (current()) plog('warn', `the phone froze the app (${audio.paused ? 'paused' : 'was playing'})`); });
+document.addEventListener('resume', () => { if (current()) plog('info', `the app was woken up again (${audio.paused ? 'paused' : 'playing'})`); });
 audio.addEventListener('timeupdate', () => { updateTime(); save(); });
 audio.addEventListener('loadedmetadata', () => { updateTime(); positionState(); });
 audio.addEventListener('ratechange', positionState);
 audio.addEventListener('error', () => {
   if (!current() || !audio.getAttribute('src')) return;
+  // Why: the media error, and what the server says about the file (401 = signed out, 404 = gone).
+  const code = audio.error?.code;
+  const what = { 1: 'loading was stopped', 2: 'network error', 3: 'the file could not be decoded', 4: 'format not supported or the file could not be loaded' }[code] || 'unknown error';
+  const id = current();
+  fetch(fileUrl(id), { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', headers: { 'X-Notes-App': '1' } })
+    .then((r) => r.status, () => 'no answer')
+    .then((st) => plog('error', `cannot play "${titleOf(id)}": ${what}${audio.error?.message ? ` (${audio.error.message})` : ''}; server: ${st === 200 || st === 206 ? 'file is there' : st === 401 ? '401 signed out' : st === 404 ? '404 file not found' : st} (${where()})`));
   toast(navigator.onLine ? `Cannot play “${titleOf(current())}”: skipped` : 'You are offline: music needs the server.');
   if (navigator.onLine && P.queue.length > 1) setTimeout(() => next(true), 800);
 });
@@ -164,8 +221,9 @@ sync.addEventListener('change', () => {
   const gone = P.queue.filter((id) => !live(id));
   if (!gone.length) return render();
   const cur = current();
+  plog('warn', `${gone.length} track${gone.length === 1 ? '' : 's'} left the queue (deleted, or not on this device any more)${gone.includes(cur) ? ', including the one playing' : ''}`);
   P.queue = P.queue.filter(live);
-  if (!P.queue.length) return stop();
+  if (!P.queue.length) return stop('every track in the queue was deleted');
   const at = P.queue.indexOf(cur);
   if (at >= 0) { P.index = at; save(true); render(); emit(); }
   else load(Math.min(P.index, P.queue.length - 1), { play: !audio.paused });
@@ -191,8 +249,8 @@ function positionState() {
 
 if ('mediaSession' in navigator) {
   const on = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch { /* not supported */ } };
-  on('play', () => audio.play());
-  on('pause', () => audio.pause());
+  on('play', () => { plog('info', 'play from the lock screen or headset'); tryPlay('lock screen / headset'); });
+  on('pause', () => pauseHere('lock screen / headset pause'));
   on('previoustrack', prev);
   on('nexttrack', () => next());
   on('seekbackward', (d) => skip(-(d.seekOffset || 10)));
@@ -259,7 +317,7 @@ function render() {
         el('button', { class: 'icon-btn pl-mute pl-wide', type: 'button', title: P.muted ? 'Unmute' : 'Mute', 'aria-label': P.muted ? 'Unmute' : 'Mute', onclick: () => { P.muted = !P.muted; audio.muted = P.muted; save(true); render(); } }, icon(P.muted ? 'mute' : 'volume')),
         el('span', { class: 'pl-wide' }, volume),
         btn('queue', P.open ? 'Hide the queue' : 'Show the queue', () => { P.open = !P.open; render(); }, { 'aria-expanded': String(P.open), class: `icon-btn${P.open ? ' on' : ''}` }),
-        btn('close', 'Stop and clear the queue', stop),
+        btn('close', 'Stop and clear the queue', () => stop('closed with ✕')),
       ),
     ),
     seek,
@@ -271,7 +329,7 @@ function queuePanel() {
   return el('div', { class: 'pl-queue' },
     el('div', { class: 'pl-queue-head' },
       el('strong', { text: `Queue · ${P.queue.length}` }),
-      el('button', { class: 'linkish', type: 'button', text: 'Clear', onclick: stop }),
+      el('button', { class: 'linkish', type: 'button', text: 'Clear', onclick: () => stop('queue cleared') }),
     ),
     el('ol', { class: 'pl-list' },
       P.queue.map((qid, i) => el('li', { class: i === P.index ? 'on' : '' },
@@ -310,6 +368,6 @@ export function restorePlayer() {
 
 // Signing out: stop and forget the queue on this device.
 export function resetPlayer() {
-  stop();
+  stop('signed out');
   localStorage.removeItem(KEY);
 }

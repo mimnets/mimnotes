@@ -137,10 +137,21 @@ export class Files {
     const tmp = path.join(this.tmp, `${id}-${Date.now()}`);
     let size = 0;
     const limit = this.maxBytes;
+    const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
+    const started = Date.now();
+    // Big uploads are logged as they arrive (start, every 25 %), so a stuck one shows how far it got.
+    const big = declared >= 20 * 1048576;
+    let nextMark = 0.25;
+    if (big) this.log(`[info] Upload started: ${fileName} (${mb(declared)})`);
+    const log = this.log;
     const counter = new Transform({
       transform(chunk, _enc, cb) {
         size += chunk.length;
         if (size > limit) return cb(Object.assign(new Error(`The file is larger than ${Math.round(limit / 1048576)} MB`), { status: 413 }));
+        if (big && size >= declared * nextMark && nextMark < 1) {
+          log(`[info] Upload of ${fileName}: ${Math.round(nextMark * 100)} % (${mb(size)}) after ${Math.round((Date.now() - started) / 1000)} s`);
+          nextMark += 0.25;
+        }
         cb(null, chunk);
       },
     });
@@ -151,13 +162,18 @@ export class Files {
       fs.renameSync(tmp, this.file(id));
     } catch (err) {
       fs.rmSync(tmp, { force: true });
+      const why = err.code === 'ENOSPC' ? 'the server disk is full'
+        : err.status ? err.message
+          : /premature|aborted|ECONNRESET|EPIPE/i.test(`${err.code} ${err.message}`) ? 'the connection closed (cancelled in the browser, network dropped, or a proxy timeout)'
+            : err.message;
+      this.log(`[error] Upload of ${fileName} failed after ${mb(size)}${declared ? ` of ${mb(declared)}` : ''} and ${Math.round((Date.now() - started) / 1000)} s: ${why}`);
       if (err.code === 'ENOSPC') throw Object.assign(new Error('The server disk is full'), { status: 507 });
       throw err;
     }
     const ext = extOf(fileName);
     try {
       const result = this.store.put(id, { type: 'file', title: fileName, parent: parent || '' }, 0, { size, ext, kind: kindOf(ext), view: !!INLINE[ext] });
-      this.log(`File uploaded: ${fileName} (${Math.round(size / 1024)} KB)`);
+      this.log(`[info] File uploaded: ${fileName} (${size >= 1048576 ? mb(size) : `${Math.round(size / 1024)} KB`}${big ? `, ${Math.round((Date.now() - started) / 1000)} s` : ''})`);
       return result;
     } catch (err) {
       fs.rmSync(this.file(id), { force: true });
